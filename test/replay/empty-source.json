@@ -1,0 +1,73 @@
+{
+  "name": "empty-source",
+  "alert": {
+    "status": "firing",
+    "commonLabels": {
+      "alertname": "MissingData"
+    },
+    "alerts": [
+      {
+        "status": "firing",
+        "labels": {
+          "alertname": "MissingData"
+        },
+        "values": {
+          "stale": 97
+        }
+      }
+    ]
+  },
+  "scenario": "generic",
+  "prompt": "Check the measurement. Read the query \"requests\" with monitor__read.",
+  "system": "Investigate the alert using the available evidence.",
+  "timeout": "30s",
+  "tools": [
+    {
+      "Name": "monitor__read",
+      "Description": "Read observations for a query.",
+      "Parameters": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "query"
+        ]
+      }
+    }
+  ],
+  "calls": [
+    {
+      "tool": "monitor__read",
+      "arguments": {
+        "query": "requests"
+      },
+      "content": "{\"data\":{\"result\":[]},\"total\":97}"
+    }
+  ],
+  "turns": [
+    {
+      "FinishReason": "tool_call",
+      "ToolCalls": [
+        {
+          "ID": "lookup",
+          "Name": "monitor__read",
+          "Arguments": "{\"query\":\"requests\"}"
+        }
+      ]
+    },
+    {
+      "FinishReason": "stop",
+      "Content": "97"
+    },
+    {
+      "FinishReason": "stop",
+      "Content": "97"
+    }
+  ],
+  "expect": {
+    "outcome": "no_evidence"
+  }
+}

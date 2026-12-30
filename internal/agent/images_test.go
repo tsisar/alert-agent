@@ -141,7 +141,6 @@ func TestRun_ImageCacheIsPerInvestigation(t *testing.T) {
 			}},
 			&llm.ChatResponse{FinishReason: llm.FinishReasonToolCall, ToolCalls: []llm.ToolCall{{ID: "next-iteration", Name: "get_panel_image", Arguments: `{"panelId":2}`}}},
 			&llm.ChatResponse{FinishReason: llm.FinishReasonStop, Content: "Report"},
-			&llm.ChatResponse{FinishReason: llm.FinishReasonStop, Content: "Summary"},
 		)
 	}
 	underlying := &imageTestExecutor{run: func(int, string, json.RawMessage) (*llm.ToolResult, error) {
@@ -156,7 +155,7 @@ func TestRun_ImageCacheIsPerInvestigation(t *testing.T) {
 		if len(result.Images) != 1 {
 			t.Fatalf("run %d: images=%d", run, len(result.Images))
 		}
-		messages := provider.requests[run*4+2].Messages
+		messages := provider.requests[run*3+2].Messages
 		for _, id := range []string{"first", "same-iteration", "next-iteration"} {
 			found := false
 			for _, m := range messages {

@@ -3,6 +3,7 @@ package webhook
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"sort"
@@ -81,7 +82,7 @@ func (h *Handler) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// On resolved status, send a short notification.
-	if payload.Status == "resolved" {
+	if payload.Status == "resolved" && !payload.Paused() {
 		log.Infof("alert resolved, dedup cleared: groupKey=%s", payload.GroupKey)
 		if h.queue != nil {
 			h.queue.Enqueue(job{payload: &payload, scenario: sc, prompt: h.agent.ResolvedPrompt()})
@@ -93,7 +94,7 @@ func (h *Handler) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// On paused state, send a short notification without investigation.
-	if payload.State == "paused" {
+	if payload.Paused() {
 		log.Infof("alert paused: groupKey=%s", payload.GroupKey)
 		if h.queue != nil {
 			h.queue.Enqueue(job{payload: &payload, scenario: sc, prompt: h.agent.PausedPrompt()})
@@ -116,6 +117,8 @@ func (h *Handler) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if n := len(payload.Alerts); len(fresh) < n {
+		// These fields summarize the entire group, including suppressed alerts.
+		payload.Message, payload.Title = "", ""
 		log.Infof("investigating %d new of %d alerts (rest in cooldown): groupKey=%s", len(fresh), n, payload.GroupKey)
 	}
 	payload.Alerts = fresh
@@ -222,12 +225,41 @@ func (h *Handler) investigate(payload *model.WebhookPayload, sc *scenario.Scenar
 		return fmt.Errorf("agent not initialized")
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), sc.Timeout.Duration)
+	runCtx, stop := context.WithTimeout(context.Background(), sc.Timeout.Duration)
+	result, err := h.agent.Run(runCtx, payload, sc)
+	stop()
+	// Sending must not inherit an expired investigation deadline.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-
-	result, err := h.agent.Run(ctx, payload, sc)
 	if err != nil {
-		return fmt.Errorf("investigation (scenario %s): %w", sc.Name, err)
+		reason := ""
+		switch {
+		case errors.Is(err, context.DeadlineExceeded):
+			reason = "Investigation timed out."
+		case errors.Is(err, agent.ErrNoEvidence), errors.Is(err, agent.ErrNoToolCalls):
+			reason = "No usable tool results."
+		case errors.Is(err, agent.ErrInvalidReport), errors.Is(err, agent.ErrEvidenceMismatch), errors.Is(err, agent.ErrUnverifiedNumber), errors.Is(err, agent.ErrRawJSONReport), errors.Is(err, agent.ErrIncompleteReport):
+			reason = "The report did not pass validation."
+		default:
+			return fmt.Errorf("investigation (scenario %s): %w", sc.Name, err)
+		}
+		log.Warnf("investigation incomplete: scenario=%s err=%v", sc.Name, err)
+		name := payload.CommonLabels["alertname"]
+		if name == "" {
+			name = "Grafana alert"
+		}
+		for _, t := range channelTargets(sc.Channels, h.defaultChannels) {
+			if n := h.notifiers[t.name]; n != nil && t.dest != "" {
+				if err := n.SendMessage(ctx, t.dest, name+" — "+reason+" Current values are unverified."); err != nil {
+					return fmt.Errorf("send %s investigation notice: %w", t.name, err)
+				}
+				var timeout *agent.TimeoutWithImages
+				if sc.SendImages && errors.As(err, &timeout) {
+					sendImages(ctx, n, t.name, t.dest, timeout.Images)
+				}
+			}
+		}
+		return nil
 	}
 
 	log.Infof("agent report ready: scenario=%s summary_len=%d report_len=%d images=%d",
@@ -294,11 +326,14 @@ func (h *Handler) sendReport(ctx context.Context, n notify.Notifier, name, dest 
 	}
 
 	if sc.SendImages {
-		for i, img := range result.Images {
-			log.Debugf("[notify] sending image %d/%d to %s (%d bytes)", i+1, len(result.Images), name, len(img))
-			if err := n.SendPhoto(ctx, dest, img, ""); err != nil {
-				log.Errorf("failed to send %s image %d: %v", name, i+1, err)
-			}
+		sendImages(ctx, n, name, dest, result.Images)
+	}
+}
+func sendImages(ctx context.Context, n notify.Notifier, name, dest string, images [][]byte) {
+	for i, img := range images {
+		log.Debugf("[notify] sending image %d/%d to %s (%d bytes)", i+1, len(images), name, len(img))
+		if err := n.SendPhoto(ctx, dest, img, ""); err != nil {
+			log.Errorf("failed to send %s image %d: %v", name, i+1, err)
 		}
 	}
 }

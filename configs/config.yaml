@@ -1,6 +1,10 @@
 http:
   addr: ":8080"
 
+tracing:
+  enabled: false             # OTLP/HTTP endpoint and authentication via OTEL_* variables
+  capture_content: false     # Opt in only for a trusted evaluation backend
+
 mcp:
   config_path: ".mcp.json"
 
@@ -8,15 +12,24 @@ database:
   driver: "sqlite"
   dsn: "./alert-agent.db"
 
+investigation:
+  review_enabled: true
+  max_sample_age: 5m
+  max_tokens: 150000
+  max_tool_calls: 40
+  max_tool_result_bytes: 12288
+  max_unchanged_calls: 2
+  tool_timeout: 30s
+
 llm:
   provider: "openai"          # openai | anthropic
   api_key: ""
   base_url: ""
   model: ""                   # empty = provider default (openai→gpt-4o, anthropic→claude-opus-4-8)
   max_tokens: 32768           # tool-use loop budget
-  summary_max_tokens: 4096    # final summary/notify call
+  summary_max_tokens: 4096    # final paused/resolved call
   reasoning_effort: ""        # empty = off. low|medium|high (openai reasoning models / anthropic adaptive thinking)
-  context_limit: 0            # Model context window size (0 = no limit)
+  context_limit: 0            # Model context window size (0 disables the whole-request check)
 
 telegram:
   bot_token: ""

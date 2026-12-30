@@ -1,0 +1,93 @@
+{
+  "name": "cross-row-correction",
+  "alert": {
+    "status": "firing",
+    "commonLabels": {
+      "alertname": "HighCPU"
+    },
+    "alerts": [
+      {
+        "status": "firing",
+        "labels": {
+          "alertname": "HighCPU"
+        },
+        "values": {
+          "stale": 97
+        }
+      }
+    ]
+  },
+  "scenario": "generic",
+  "prompt": "Report only api CPU with its service name. Read the query \"cpu\" with monitor__read.",
+  "system": "Investigate the alert using the available evidence.",
+  "timeout": "30s",
+  "tools": [
+    {
+      "Name": "monitor__read",
+      "Description": "Read observations for a query.",
+      "Parameters": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "query"
+        ]
+      }
+    }
+  ],
+  "calls": [
+    {
+      "tool": "monitor__read",
+      "arguments": {
+        "query": "cpu"
+      },
+      "content": "[{\"service\":\"api\",\"cpu_percent\":12},{\"service\":\"worker\",\"cpu_percent\":95}]"
+    }
+  ],
+  "turns": [
+    {
+      "FinishReason": "tool_call",
+      "ToolCalls": [
+        {
+          "ID": "lookup",
+          "Name": "monitor__read",
+          "Arguments": "{\"query\":\"cpu\"}"
+        }
+      ]
+    },
+    {
+      "FinishReason": "tool_call",
+      "ToolCalls": [
+        {
+          "ID": "finish",
+          "Name": "submit_report",
+          "Arguments": "{\"findings\":[{\"id\":\"a\",\"value_ref\":\"s1#/1/cpu_percent\",\"subject_ref\":\"s1#/0/service\"}],\"summary_ids\":[\"a\"]}"
+        }
+      ]
+    },
+    {
+      "FinishReason": "tool_call",
+      "ToolCalls": [
+        {
+          "ID": "finish",
+          "Name": "submit_report",
+          "Arguments": "{\"findings\":[{\"id\":\"a\",\"value_ref\":\"s1#/0/cpu_percent\",\"subject_ref\":\"s1#/0/service\"}],\"summary_ids\":[\"a\"]}"
+        }
+      ]
+    }
+  ],
+  "expect": {
+    "outcome": "ok",
+    "findings": [
+      "service=api · cpu_percent=12"
+    ],
+    "summary": "HighCPU — service=api · cpu_percent=12 (time unknown)",
+    "forbidden": [
+      "cpu_percent=95",
+      "97%"
+    ]
+  }
+}

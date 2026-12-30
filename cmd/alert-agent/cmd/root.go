@@ -28,8 +28,12 @@ var rootCmd = &cobra.Command{
 }
 
 func Execute() {
-	if err := rootCmd.Execute(); err != nil {
-		log.Errorf("command failed: %v", err)
+	cmd, err := rootCmd.ExecuteC()
+	if err != nil {
+		// Keep replay stdout valid JSON. Cobra reports errors to stderr.
+		if cmd == nil || cmd.Name() != "replay" {
+			log.Errorf("command failed: %v", err)
+		}
 		os.Exit(1)
 	}
 }

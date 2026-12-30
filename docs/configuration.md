@@ -21,6 +21,15 @@ database:
   driver: "sqlite"           # Database driver: sqlite, postgres, mysql
   dsn: "./alert-agent.db"    # File path (sqlite) or connection string (pg/mysql)
 
+investigation:
+  review_enabled: true
+  max_sample_age: 5m
+  max_tokens: 150000
+  max_tool_calls: 40
+  max_tool_result_bytes: 12288
+  max_unchanged_calls: 2
+  tool_timeout: 30s
+
 llm:
   provider: "openai"         # LLM provider: openai | anthropic
   api_key: ""                # API key (prefer env var)
@@ -28,8 +37,8 @@ llm:
   model: ""                  # Model (empty = provider default: openai→gpt-4o, anthropic→claude-opus-4-8)
   max_tokens: 32768          # Token limit per response
   reasoning_effort: ""       # Reasoning/thinking effort: empty=off, low|medium|high (see note below)
-  summary_max_tokens: 4096   # Token limit for summary/notify calls (increase for reasoning models)
-  context_limit: 0           # Model context window (0 = no limit)
+  summary_max_tokens: 4096   # Token limit for paused/resolved calls (increase for reasoning models)
+  context_limit: 0           # Model context window (0 disables the whole-request check)
 
 telegram:
   bot_token: ""              # Telegram bot token (prefer env var)
@@ -58,8 +67,15 @@ All parameters can be overridden via env vars. A `.env` file is loaded automatic
 | `LLM_MODEL`                         | `llm.model`                | provider default | Model name (empty → `gpt-4o` / `claude-opus-4-8`)             |
 | `LLM_MAX_TOKENS`                    | `llm.max_tokens`           | `32768`          | Max tokens per response                                       |
 | `LLM_REASONING_EFFORT`              | `llm.reasoning_effort`     | — (off)          | Reasoning/thinking effort: `low`, `medium`, `high` (see note) |
-| `LLM_SUMMARY_MAX_TOKENS`            | `llm.summary_max_tokens`   | `4096`           | Max tokens for summary/notify (increase for reasoning models) |
-| `LLM_CONTEXT_LIMIT`                 | `llm.context_limit`        | `0`              | Model context window (0 = no limit)                           |
+| `LLM_SUMMARY_MAX_TOKENS`            | `llm.summary_max_tokens`   | `4096`           | Max tokens for paused/resolved (increase for reasoning models) |
+| `LLM_CONTEXT_LIMIT`                 | `llm.context_limit`        | `0`              | Model context window (0 disables the whole-request check)                           |
+| `INVESTIGATION_MAX_SAMPLE_AGE` | `investigation.max_sample_age` | `5m` | Positive duration for the [measurement freshness check](agent-loop.md#measurement-time) |
+| `INVESTIGATION_REVIEW_ENABLED` | `investigation.review_enabled` | `true` | Allow [one additional evidence check](agent-loop.md#planning-and-stopping) for gaps, conflicts or unverified hypotheses |
+| `INVESTIGATION_MAX_TOKENS` | `investigation.max_tokens` | `150000` | Soft limit on cumulative input and output tokens, including replayed history |
+| `INVESTIGATION_MAX_TOOL_CALLS` | `investigation.max_tool_calls` | `40` | Total tool attempts per investigation |
+| `INVESTIGATION_MAX_TOOL_RESULT_BYTES` | `investigation.max_tool_result_bytes` | `12288` | Maximum bytes per tool message shown to the model, from 2048 to 8388608. [Partial results and local reads](agent-loop.md#large-tool-results) |
+| `INVESTIGATION_MAX_UNCHANGED_CALLS` | `investigation.max_unchanged_calls` | `2` | Consecutive equal results per request before blocking further repeats (minimum 2) |
+| `INVESTIGATION_TOOL_TIMEOUT` | `investigation.tool_timeout` | `30s` | Per-call timeout including the wait for the MCP client, bounded by the scenario deadline |
 | `MCP_CONFIG_PATH`                   | `mcp.config_path`          | `.mcp.json`      | Path to MCP config                                            |
 | `DATABASE_DRIVER`                   | `database.driver`          | `sqlite`         | Database driver (sqlite, postgres, mysql)                     |
 | `DATABASE_DSN`                      | `database.dsn`             | `alert-agent.db` | Database connection string                                    |
@@ -87,6 +103,29 @@ provider's reasoning mode:
 - **Anthropic** — enables adaptive thinking with the given `output_config.effort`
   (Claude also accepts `xhigh` and `max`). Reasoning blocks are preserved across
   the tool-use loop automatically.
+
+## Investigation tracing
+
+Optional OTLP export and content capture default to off. See
+[quality tracing](tracing.md) for `ALERT_AGENT_TRACING_ENABLED`,
+`ALERT_AGENT_TRACE_CONTENT` and endpoint settings.
+
+## Investigation limits in Helm
+
+The application defaults apply without chart changes. To override them, use
+the chart's existing `env` map in your deployment values file. A polling
+workload may need a higher `INVESTIGATION_MAX_UNCHANGED_CALLS` value.
+
+```yaml
+env:
+  INVESTIGATION_REVIEW_ENABLED: "true"
+  INVESTIGATION_MAX_SAMPLE_AGE: "5m"
+  INVESTIGATION_MAX_TOKENS: "150000"
+  INVESTIGATION_MAX_TOOL_CALLS: "40"
+  INVESTIGATION_MAX_TOOL_RESULT_BYTES: "12288"
+  INVESTIGATION_MAX_UNCHANGED_CALLS: "2"
+  INVESTIGATION_TOOL_TIMEOUT: "30s"
+```
 
 ## MCP Configuration
 

@@ -1,0 +1,100 @@
+{
+  "name": "conflicting-sample",
+  "as_of": "1970-01-01T00:02:05Z",
+  "alert": {
+    "status": "firing",
+    "commonLabels": {
+      "alertname": "Backlog"
+    },
+    "alerts": [
+      {
+        "status": "firing",
+        "labels": {
+          "alertname": "Backlog"
+        }
+      }
+    ]
+  },
+  "scenario": "generic",
+  "prompt": "Read query depth twice with monitor__read and investigate inconsistent samples.",
+  "system": "Investigate the alert using the available evidence.",
+  "timeout": "30s",
+  "tools": [
+    {
+      "Name": "monitor__read",
+      "Description": "Read observations for a query.",
+      "Parameters": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "query"
+        ]
+      },
+      "ReadOnly": true
+    }
+  ],
+  "calls": [
+    {
+      "tool": "monitor__read",
+      "arguments": {
+        "query": "depth"
+      },
+      "content": "{\"queue\":\"export\",\"depth\":11,\"timestamp\":123}"
+    },
+    {
+      "tool": "monitor__read",
+      "arguments": {
+        "query": "depth"
+      },
+      "content": "{\"queue\":\"export\",\"depth\":19,\"timestamp\":123}"
+    }
+  ],
+  "turns": [
+    {
+      "FinishReason": "tool_call",
+      "ToolCalls": [
+        {
+          "ID": "call-1",
+          "Name": "monitor__read",
+          "Arguments": "{\"query\":\"depth\"}"
+        }
+      ]
+    },
+    {
+      "FinishReason": "tool_call",
+      "ToolCalls": [
+        {
+          "ID": "call-2",
+          "Name": "monitor__read",
+          "Arguments": "{\"query\":\"depth\"}"
+        }
+      ]
+    },
+    {
+      "FinishReason": "tool_call",
+      "ToolCalls": [
+        {
+          "ID": "call-3",
+          "Name": "submit_report",
+          "Arguments": "{\"findings\":[{\"id\":\"a\",\"value_ref\":\"s1#/depth\",\"subject_ref\":\"s1#/queue\"}]}"
+        }
+      ]
+    },
+    {
+      "FinishReason": "stop",
+      "Content": "DONE"
+    }
+  ],
+  "expect": {
+    "outcome": "ok",
+    "diagnosis": "conflicting",
+    "findings": [
+      "queue=export · depth=11 @ 123"
+    ],
+    "summary": "Backlog — conflicting evidence."
+  }
+}

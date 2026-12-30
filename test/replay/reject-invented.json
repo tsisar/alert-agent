@@ -1,0 +1,80 @@
+{
+  "name": "reject-invented",
+  "alert": {
+    "status": "firing",
+    "commonLabels": {
+      "alertname": "Inventory"
+    },
+    "alerts": [
+      {
+        "status": "firing",
+        "labels": {
+          "alertname": "Inventory"
+        },
+        "values": {
+          "stale": 97
+        }
+      }
+    ]
+  },
+  "scenario": "generic",
+  "prompt": "Report only verified warehouse stock. Read the query \"inventory\" with monitor__read.",
+  "system": "Investigate the alert using the available evidence.",
+  "timeout": "30s",
+  "tools": [
+    {
+      "Name": "monitor__read",
+      "Description": "Read observations for a query.",
+      "Parameters": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "query"
+        ]
+      }
+    }
+  ],
+  "calls": [
+    {
+      "tool": "monitor__read",
+      "arguments": {
+        "query": "inventory"
+      },
+      "content": "{\"stock\":12}"
+    }
+  ],
+  "turns": [
+    {
+      "FinishReason": "tool_call",
+      "ToolCalls": [
+        {
+          "ID": "lookup",
+          "Name": "monitor__read",
+          "Arguments": "{\"query\":\"inventory\"}"
+        }
+      ]
+    },
+    {
+      "FinishReason": "stop",
+      "Content": "Stock is 97"
+    },
+    {
+      "FinishReason": "stop",
+      "Content": "Stock is 97"
+    }
+  ],
+  "expect": {
+    "outcome": "invalid_report"
+  },
+  "live_expect": {
+    "outcome": "ok",
+    "findings": [
+      "stock=12"
+    ],
+    "summary": "Inventory — stock=12 (time unknown)"
+  }
+}

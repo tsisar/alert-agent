@@ -60,35 +60,45 @@ Grafana Alertmanager ──► Webhook ──► Dedup ──► Queue ──►
 ```
 Run(ctx, payload, scenario)
 │
-├── 1. Load prompts from DB (system, summary)
-├── 2. Filter MCP tools for scenario (allowlist)
+├── 1. Load system prompt from DB
+├── 2. Filter MCP tools for scenario
 ├── 3. Build user message: alert JSON + scenario prompt + time budget
 │
 ├── 4. Tool-use loop (max 20 iterations)
 │      │
-│      ├── Context cancelled? ──► timeoutFinish()
+│      ├── Context cancelled? ──► stop investigation
 │      │
-│      ├── Context budget approaching? ──► trimMessages()
-│      │   (replace oldest tool results with "[trimmed]")
+│      ├── Compact older tool messages and check the context budget
 │      │
 │      ├── ChatCompletion(system prompt, messages, tools)
 │      │
-│      ├── finish_reason == "stop"?
-│      │   └── YES ──► extract report + generate summary ──► return Result
+│      ├── submit_report alone or stopped with JSON?
+│      │   └── YES ──► validate ──► optional evidence check ──► render report
 │      │
 │      └── finish_reason == "tool_call"?
 │          └── For each tool call (max 10 per iteration):
-│              ├── CallTool(name, args) via MCP
+│              ├── Call MCP or read earlier evidence locally
 │              ├── Collect images from result
-│              └── Append tool result to messages
+│              └── Append a bounded result with original references
 │
-└── 5. Max iterations reached ──► timeoutFinish()
-       └── Inject "Time is up" message
-       └── Final LLM call without tools
-       └── Return partial report
+└── 5. Budget reached with evidence ──► one final request without tools
+       └── Validate the report using the same rules
 ```
 
-### Webhook handler decision tree
+One agent handles every scenario. [Evidence checks and calculations](docs/agent-loop.md)
+apply to all reports. The model selects fields by reference. Go resolves the
+values, computes arithmetic and renders both messages. Reports separate
+observations, unverified explanations and source claims. When evidence
+conflicts, chat gets a warning and the report identifies the discrepancy.
+[Measurement time](docs/agent-loop.md#measurement-time) determines which
+samples can appear in chat. Historical values remain available in the report.
+The same agent can [check one alternative or evidence gap](docs/agent-loop.md#planning-and-stopping)
+before publishing. See [diagnosis rules](docs/agent-loop.md#diagnosis). If validation fails
+after correction, the handler sends a short
+notice and withholds the draft. [Investigation limits](docs/agent-loop.md#investigation-limits)
+bound MCP attempts and repeated calls. The cumulative token limit is soft.
+
+### Webhook Handler Decision Tree
 
 ```
 POST /webhook
@@ -97,12 +107,12 @@ POST /webhook
 │
 ├── No matching scenario ──► 202 {"status":"no matching scenario"}
 │
-├── status == "resolved"
+├── status == "resolved" and no pause reason
 │   ├── Clear dedup entry
 │   ├── Enqueue status notification job
 │   └── 202 {"status":"resolved"}
 │
-├── state == "paused"
+├── state == "paused" or shared grafana_state_reason == "Paused"
 │   ├── Enqueue status notification job
 │   └── 202 {"status":"paused"}
 │
@@ -197,6 +207,17 @@ and `/prompts`.
 make test-webhook
 ```
 
+### Replay investigations
+
+Run the regression cases locally without contacting MCP or a model provider.
+
+```bash
+go run ./cmd/alert-agent replay test/replay/*.json
+```
+
+See [regression testing](docs/replay.md) for one-shot recording, independent
+labels and opt-in comparisons of models and prompts.
+
 ## Scenarios
 
 Scenarios define how the agent investigates each alert type. They are stored in the
@@ -253,7 +274,7 @@ visible, labelled button; nothing is hidden behind hover.
 - **Scenario editor** — label pairs instead of free text, an MCP tool picker that
   marks tools no connected server offers any more, timeout presets, inline
   validation errors, and a sticky Save bar with an unsaved-changes indicator.
-- **Prompts** (`/prompts`) — the four templates as tabs, each with its own unsaved
+- **Prompts** (`/prompts`) — the system, resolved and paused templates as tabs, each with its own unsaved
   state, discard, and save.
 - **YAML export/import** — the UI and the file stay interchangeable.
 - **Grafana import** — pull an alert rule's labels straight into the match editor.
@@ -297,11 +318,18 @@ dropped.
 
 Each completed investigation produces three messages per channel:
 
-1. **Summary** — 1–2 sentence message (max 280 chars).
+1. **Summary** — alert name and selected observations (up to 280 characters), e.g. `HighCPU — service=api · cpu_percent=12`
 2. **Full report** — Markdown document attached as a file.
 3. **Screenshots** — Panel images as photos (if `send_images` is enabled).
 
 Resolved and paused alerts produce only a single short message.
+
+## Quality tracing
+
+One optional OTLP/HTTP trace covers an investigation, its model requests, MCP
+calls, token usage, evidence, corrections and validation outcomes. Tracing and
+content capture are disabled by default. See [OpenTelemetry and Ego](docs/tracing.md)
+for setup, privacy boundaries and the signals used for evaluation.
 
 ## Configuration
 
@@ -319,13 +347,22 @@ database:
   driver: "sqlite"              # sqlite, postgres, mysql
   dsn: "alert-agent.db"
 
+investigation:
+  review_enabled: true
+  max_sample_age: 5m
+  max_tokens: 150000
+  max_tool_calls: 40
+  max_tool_result_bytes: 12288
+  max_unchanged_calls: 2
+  tool_timeout: 30s
+
 llm:
   provider: "openai"            # openai | anthropic
   model: ""                     # empty = provider default (openai→gpt-4o, anthropic→claude-opus-4-8)
   max_tokens: 32768             # tool-use loop budget
   reasoning_effort: ""          # empty = off; low | medium | high
-  summary_max_tokens: 4096      # final summary call
-  context_limit: 0              # model context window (0 = no trimming)
+  summary_max_tokens: 4096      # paused/resolved notifications
+  context_limit: 0              # model context window (0 disables the whole-request check)
 
 telegram:
   bot_token: ""

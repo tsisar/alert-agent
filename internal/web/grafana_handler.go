@@ -40,7 +40,14 @@ func (h *Handler) grafanaAlerts(w http.ResponseWriter, r *http.Request) {
 		"limit_alerts": 0,
 	})
 
-	result, err := h.tools.CallTool(r.Context(), "gw__grafana_alerting_manage_rules", args)
+	name := "grafana__alerting_manage_rules"
+	for _, tool := range h.tools.Tools() {
+		if tool.Name == "gw__grafana_alerting_manage_rules" {
+			name = tool.Name
+			break
+		}
+	}
+	result, err := h.tools.CallTool(r.Context(), name, args)
 	if err != nil {
 		log.Errorf("grafana alerts: %v", err)
 		http.Error(w, "failed to fetch alerts from Grafana", http.StatusBadGateway)

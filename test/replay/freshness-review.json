@@ -1,0 +1,102 @@
+{
+  "name": "freshness-review",
+  "as_of": "2026-12-29T09:05:00Z",
+  "alert": {
+    "status": "firing",
+    "commonLabels": {
+      "alertname": "Backlog"
+    },
+    "alerts": [
+      {
+        "status": "firing",
+        "labels": {
+          "alertname": "Backlog"
+        },
+        "startsAt": "2026-12-29T09:03:00Z"
+      }
+    ]
+  },
+  "scenario": "generic",
+  "prompt": "Check depth on the export queue. Retrieve a current reading if the cached one predates this alert.",
+  "system": "Investigate the alert using the available evidence.",
+  "timeout": "30s",
+  "tools": [
+    {
+      "Name": "monitor__read",
+      "Description": "Read observations for a query.",
+      "Parameters": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "query"
+        ]
+      },
+      "ReadOnly": true
+    }
+  ],
+  "calls": [
+    {
+      "tool": "monitor__read",
+      "arguments": {
+        "query": "cached"
+      },
+      "content": "{\"queue\":\"export\",\"depth\":97,\"timestamp\":\"2026-12-29T09:02:00Z\"}"
+    },
+    {
+      "tool": "monitor__read",
+      "arguments": {
+        "query": "latest"
+      },
+      "content": "{\"queue\":\"export\",\"depth\":12,\"timestamp\":\"2026-12-29T09:04:59Z\"}"
+    }
+  ],
+  "turns": [
+    {
+      "FinishReason": "tool_call",
+      "ToolCalls": [
+        {
+          "ID": "call-1",
+          "Name": "monitor__read",
+          "Arguments": "{\"query\":\"cached\"}"
+        }
+      ]
+    },
+    {
+      "FinishReason": "tool_call",
+      "ToolCalls": [
+        {
+          "ID": "call-2",
+          "Name": "submit_report",
+          "Arguments": "{\"findings\":[{\"id\":\"a\",\"subject_ref\":\"s1#/queue\",\"value_ref\":\"s1#/depth\"}]}"
+        }
+      ]
+    },
+    {
+      "FinishReason": "tool_call",
+      "ToolCalls": [
+        {
+          "ID": "call-3",
+          "Name": "monitor__read",
+          "Arguments": "{\"query\":\"latest\"}"
+        }
+      ]
+    },
+    {
+      "FinishReason": "stop",
+      "Content": "{\"findings\":[{\"id\":\"a\",\"subject_ref\":\"s1#/queue\",\"value_ref\":\"s1#/depth\"},{\"id\":\"b\",\"subject_ref\":\"s2#/queue\",\"value_ref\":\"s2#/depth\"}],\"summary_ids\":[\"a\",\"b\"]}"
+    }
+  ],
+  "expect": {
+    "outcome": "ok",
+    "diagnosis": "observations_only",
+    "findings": [
+      "queue=export · depth=97 @ 2026-12-29T09:02:00Z",
+      "queue=export · depth=12 @ 2026-12-29T09:04:59Z"
+    ],
+    "summary": "Backlog — queue=export · depth=12 @ 2026-12-29T09:04:59Z"
+  }
+}

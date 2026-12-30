@@ -39,9 +39,9 @@ Grafana Alertmanager
 │  1. Build prompts (system +      │
 │     scenario + alert + budget)   │
 │  2. Tool-use loop (max 20 iter)  │◄────── LLM Provider (OpenAI / Anthropic)
-│  3. Trim context as it grows     │
+│  3. Compact older tool results   │
 │  4. Collect images from tools    │
-│  5. Summarize → Result           │──────► MCP Manager
+│  5. Validate → Result            │──────► MCP Manager
 └──────────────┬───────────────────┘            │
                │                                ▼
                │                      ┌──────────────────┐
@@ -88,13 +88,11 @@ Grafana Alertmanager
    - Builds the prompt from the system prompt + scenario prompt + alert payload + the
      remaining time budget.
    - Enters the **tool-use loop** (max 20 iterations, up to 10 tool calls per iteration).
-   - On each iteration, if `llm.context_limit` is set, older tool results are replaced
-     with a `[trimmed]` placeholder to fit the budget.
-   - The LLM may call any tool exposed by the configured MCP servers (filtered to the
-     scenario allowlist when set).
-   - Stops on `stop` finish reason, scenario timeout, or max iterations. On timeout/
-     max-iter, the LLM is asked to produce a final report from what it has gathered.
-   - A separate LLM call produces the short notification summary.
+   - Compacts older results and validates references against the original observations.
+   - The scenario allowlist limits which tools can run. The same agent may make one
+     additional check for missing or conflicting evidence.
+   - Go renders both the report and summary from validated references. An expired
+     investigation or rejected report produces a short notice.
 6. **Notifiers** deliver the summary message, the full report as a `.md` document, and
    any screenshots to the channels resolved from the scenario (with a default fallback;
    `"-"` disables a channel, `""` falls back to the configured default).
@@ -105,7 +103,7 @@ Grafana Alertmanager
 
 ### Resolved / paused alerts
 
-These bypass the queue and the full investigation loop. A short LLM call generates a
+These bypass the full investigation loop. A short LLM call generates a
 notification from the resolved/paused prompt, and the message is sent immediately.
 Resolved alerts also clear the dedup entry for that group key so the next firing of the
 same alert starts a fresh cooldown.
@@ -137,7 +135,7 @@ internal/
     queue.go                In-memory sequential queue
     redis.go                Redis dedup + Streams queue + DLQ + XAUTOCLAIM
   agent/                    Agentic loop — LLM + tools orchestration
-    agent.go                Loop, context trimming, summarize, Notify path
+    agent.go                Loop, evidence checks, rendering and Notify path
     tools.go                FilteredExecutor (scenario allowlist)
   llm/                      LLM Provider interfaces
     openai/                 OpenAI-compatible implementation
@@ -240,8 +238,8 @@ loaded set and invalidates on writes.
   of tools, but the LLM is free to call any allowed tool.
 - **DB-backed configuration** — scenarios and prompts are editable at runtime via
   the Web UI; no restart needed.
-- **Graceful degradation** — on timeout or max iterations the Agent asks the LLM
-  to write the report from what it gathered.
+- **Graceful degradation** — a final tool-free turn uses existing evidence when the
+  budget runs out. An expired deadline stops the investigation.
 - **Channel disable convention** — in a scenario, `channel = "-"` explicitly
   disables a channel, `""` falls back to the configured default.
 

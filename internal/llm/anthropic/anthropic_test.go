@@ -2,6 +2,9 @@ package anthropic
 
 import (
 	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -122,5 +125,42 @@ func TestConvertMessages_CoalescesToolResults(t *testing.T) {
 
 	if out[3].Role != anthropic.MessageParamRoleAssistant {
 		t.Errorf("msg[3] role = %s, want assistant", out[3].Role)
+	}
+}
+
+func TestStreamInvestigation(t *testing.T) {
+	for _, effort := range []string{"", "medium"} {
+		t.Run("effort="+effort, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var request struct {
+					Choice struct {
+						Type string `json:"type"`
+					} `json:"tool_choice"`
+					Thinking struct {
+						Type string `json:"type"`
+					} `json:"thinking"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+					t.Error(err)
+				}
+				if (effort == "" && request.Choice.Type != "any") || (effort != "" && (request.Choice.Type != "" || request.Thinking.Type != "adaptive")) {
+					t.Errorf("unexpected choice: %+v", request)
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				for _, event := range []struct{ name, data string }{
+					{"message_start", `{"type":"message_start","message":{"id":"msg_test","type":"message","role":"assistant","model":"test","content":[],"usage":{"input_tokens":4,"cache_creation_input_tokens":2,"cache_read_input_tokens":3,"output_tokens":1}}}`},
+					{"message_delta", `{"type":"message_delta","delta":{"stop_reason":"max_tokens"},"usage":{"output_tokens":7}}`},
+					{"message_stop", `{"type":"message_stop"}`},
+				} {
+					_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event.name, event.data)
+				}
+			}))
+			defer srv.Close()
+			provider := New("local", srv.URL, "test", effort).Quiet()
+			out, err := provider.ChatCompletion(t.Context(), &llm.ChatRequest{Messages: []llm.Message{{Role: llm.RoleUser, Content: "alert"}}, Tools: []llm.Tool{{Name: "read"}}, RequireTool: true})
+			if err != nil || out.PromptTokens != 9 || out.CompletionTokens != 7 || out.FinishReason != llm.FinishReasonLength {
+				t.Fatalf("out=%+v err=%v", out, err)
+			}
+		})
 	}
 }

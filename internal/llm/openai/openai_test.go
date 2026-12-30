@@ -11,9 +11,10 @@ import (
 )
 
 type fakeCompletionResponse struct {
-	ID      string       `json:"id"`
-	Object  string       `json:"object"`
-	Choices []fakeChoice `json:"choices"`
+	ID      string         `json:"id"`
+	Object  string         `json:"object"`
+	Choices []fakeChoice   `json:"choices"`
+	Usage   map[string]int `json:"usage,omitempty"`
 }
 
 type fakeChoice struct {
@@ -55,6 +56,7 @@ func TestChatCompletion_SimpleResponse(t *testing.T) {
 
 		resp := fakeCompletionResponse{
 			ID:     "chatcmpl-test",
+			Usage:  map[string]int{"prompt_tokens": 123, "completion_tokens": 19},
 			Object: "chat.completion",
 			Choices: []fakeChoice{
 				{
@@ -85,6 +87,9 @@ func TestChatCompletion_SimpleResponse(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
+	if resp.PromptTokens != 123 || resp.CompletionTokens != 19 {
+		t.Fatal("missing token usage")
+	}
 	if resp.Content != "CPU usage is critically high at 95%." {
 		t.Fatalf("unexpected content: %q", resp.Content)
 	}
@@ -93,6 +98,32 @@ func TestChatCompletion_SimpleResponse(t *testing.T) {
 	}
 	if len(resp.ToolCalls) != 0 {
 		t.Fatalf("expected no tool calls, got %d", len(resp.ToolCalls))
+	}
+}
+
+func TestRequiredToolChoice(t *testing.T) {
+	var want string
+	ts := newFakeOpenAIServer(t, func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		if got, _ := body["tool_choice"].(string); got != want {
+			t.Errorf("tool_choice=%q want %q", got, want)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(fakeCompletionResponse{Choices: []fakeChoice{{FinishReason: "stop", Message: fakeMessage{Role: "assistant", Content: "done"}}}})
+	})
+	provider := New("test", ts.URL, "test", "").Quiet()
+	for _, required := range []bool{true, false} {
+		want = ""
+		if required {
+			want = "required"
+		}
+		_, err := provider.ChatCompletion(t.Context(), &llm.ChatRequest{RequireTool: required, Tools: []llm.Tool{{Name: "read"}}, Messages: []llm.Message{{Role: llm.RoleUser, Content: "alert"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
@@ -414,8 +445,9 @@ func TestMapFinishReason(t *testing.T) {
 	}{
 		{"stop", llm.FinishReasonStop},
 		{"tool_calls", llm.FinishReasonToolCall},
-		{"length", llm.FinishReasonStop},
-		{"", llm.FinishReasonStop},
+		{"length", "length"},
+		{"content_filter", "content_filter"},
+		{"", ""},
 	}
 
 	for _, tt := range tests {

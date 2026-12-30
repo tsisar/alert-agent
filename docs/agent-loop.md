@@ -1,235 +1,348 @@
-# Agent Loop
+# Agent loop and evidence checks
 
-## Overview
+Every scenario runs through the same Go agent. A scenario supplies instructions,
+a tool filter, a time budget, priority and delivery settings. The code does not
+dispatch by scenario name, service, metric or data source.
 
-Agent is the central component that orchestrates the interaction between the LLM and MCP tools.
-It implements the **tool-use loop** pattern: the LLM analyzes data, calls tools, receives results,
-and continues the analysis — until it produces a final report.
+## Investigation
 
-Code: `internal/agent/agent.go`
+1. Load prompts from the database. Resolve the scenario's allowed tools against
+   the registered MCP names. An empty filter exposes all registered tools.
+   Prefer fully qualified names such as `server__lookup`. For older filters a
+   short name is accepted only when it resolves uniquely. Unknown and ambiguous
+   entries are excluded. Execution checks the same list shown to the model.
+   An empty effective set stops the investigation before the first model call.
+2. Send the alert, scenario and time budget to the model. The system prompt
+   includes shared instructions for citing measurements and requesting arithmetic.
+   OpenAI-compatible endpoints receive `tool_choice=required` on the first
+   turn and while all attempts have been rejected by the scope check.
+   Anthropic uses forced tool selection unless adaptive thinking is enabled.
+   Provider signatures stay with their tool calls. The evidence checks apply
+   to both providers. Report, review and status turns can still finish
+   without a tool call.
+3. Execute up to ten tool calls per turn. Each call ID receives a response.
+   Over-budget calls get an explicit refusal. A submission mixed with other
+   calls is deferred until the model has read the results. The model sees
+   usable responses prefixed with `Evidence s1`, `Evidence s2`, etc. Rejected
+   sources have no ID. Large responses use a [partial view](#large-tool-results).
+4. After the first usable response, offer the local `submit_report` tool.
+   Accept its arguments as a standalone call or the same JSON as the entire
+   content of a complete `stop`. Both paths use the same local checks. No
+   provider-specific schema option or extra MCP server is required. A rejected
+   answer before usable evidence gets one correction. A rejected draft
+   after gathering evidence gets one independent correction. Both share
+   the original budgets. After 20 turns the final
+   request has no tools. A truncated response cannot authorize publication.
+5. After the first valid report, the agent may perform one targeted check.
+   Go renders the document and summary from validated findings. A failure
+   before validation withholds the document and produces a short notice.
+   The screenshot-only path uses a fixed caption. A timeout notice can
+   include completed captures if the scenario enables image delivery.
 
-## Structure
+## PromQL scope
 
-```go
-type Agent struct {
-    provider llm.Provider                // LLM for chat completion
-    executor ToolExecutor                // MCP tools
-    llmCfg   config.LLMConfig            // Max tokens, context budget, etc.
-    prompts  storage.PromptRepository    // System/summary/resolved/paused prompts (DB-backed)
-}
+For `query_prometheus` (including namespaced and gateway tools) a selector template
+such as `max(used{tenant="{account}"})` in the scenario binds the matcher
+key `tenant` to the alert's shared value. Conflicting firing instances do
+not establish a single value. With a binding, every vector selector must
+use an equality matcher for that value. The PromQL parser checks the entire
+expression before dispatch, including joins and nested functions. A blocked
+request consumes a call attempt and receives a tool response with its own ID.
+No recording or observation is created for the blocked call.
 
-type Result struct {
-    Summary string    // 1-2 sentence summary (OK/WARNING/CRITICAL)
-    Report  string    // Markdown report
-    Images  [][]byte  // Screenshots from tool calls
-}
+A scenario with a single binding can declare an exact alternative for a
+resource with a dedicated unlabelled metric. The following line permits
+one expression when the shared tenant is `green`.
+
+```text
+If {account} is "green": Query min(last_over_time(green_remaining[7d]))
 ```
 
-The Agent has two entry points:
+The alias must match the selector placeholder. The conditional may have a
+list marker, an explanatory sentence before `Query` and an explanation
+after a spaced em dash. Keep the expression on that line. The agent only
+uses this syntax in the trusted scenario. It cannot infer exceptions from
+arbitrary prose or alert annotations. A modified expression must pass the
+ordinary matcher checks.
 
-- `Run(ctx, payload, scenario)` — full investigation loop for **firing** alerts.
-- `Notify(ctx, payload, scenario)` — single LLM call for **resolved** / **paused**
-  alerts. No tool-use loop; produces a short notification only.
+Explicit contradictions with group labels also block a query. A response
+with conflicting `metric` or `labels` fields is discarded before assigning
+an evidence ID. Aggregations may drop labels. Without a template binding,
+the agent cannot establish ownership of an unlabelled result. This check
+does not establish metric semantics or apply PromQL rules to other tools.
 
-## Execution Flow
+## Planning and stopping
 
-```
-Run(ctx, payload, scenario)
-│
-├─ 1. Filter tools for the scenario
-│     └─ If scenario.Tools is not empty → FilteredExecutor
-│     └─ Otherwise → all MCP tools
-│
-├─ 2. Build the user message
-│     └─ Alert JSON + Scenario prompt + Time budget + Priority
-│
-├─ 3. Tool-use loop (max 20 iterations, up to 10 tool calls per iteration)
-│     │
-│     ├─ Check ctx.Err() → timeout? → timeoutFinish()
-│     │
-│     ├─ If llmCfg.ContextLimit > 0 → trimMessages()
-│     │   (replace oldest tool results with "[trimmed]" placeholder)
-│     │
-│     ├─ ChatCompletion(system prompt, messages, tools)
-│     │
-│     ├─ FinishReason == "stop"?
-│     │   └─ YES → summarize(report) → return Result{Summary, Report, Images}
-│     │
-│     └─ FinishReason == "tool_call"?
-│         └─ For each tool call (silently truncated to 10):
-│             ├─ executor.CallTool(name, args)
-│             ├─ If error → content = "error: ..."
-│             ├─ Collect images from result
-│             └─ Append tool result to messages
-│
-└─ 4. Max iterations reached → timeoutFinish()
-```
+The same agent starts with the scenario question and a low-cost observation.
+It considers which other explanation would fit the data and which check
+could distinguish the alternatives. If the first valid report needs more
+evidence, Go chooses one review goal in priority order.
 
-## Prompts
+| Signal | Review goal |
+|---|---|
+| Conflicting evidence | Check the discrepancy for the same scope and time |
+| Missing current measurement | Seek a recent sample for the same subject when current state matters |
+| Missing evidence | Address the most consequential gap |
+| Hypothesis supported by one query | Test another explanation |
+| Hypothesis supported by several queries | Look for counterevidence |
 
-Four prompts drive the Agent's behavior. They are stored in the database
-(`storage.PromptRepository`), seeded on first run from
-`internal/storage/seed/prompts.yaml`, and **editable at runtime via the Web UI**
-at `/prompts`:
+Observations and source attribution without freshness gaps or conflicts, and
+image-only reports finish immediately. Disable the optional check globally
+with `INVESTIGATION_REVIEW_ENABLED=false`.
 
-| Key        | Used in                | Purpose                                        |
-|------------|------------------------|------------------------------------------------|
-| `system`   | `Run` (tool-use loop)  | Agent persona, rules, output format            |
-| `summary`  | `Run` (final call)     | 1–2 sentence summary generation                |
-| `resolved` | `Notify`               | Short notification for resolved alerts         |
-| `paused`   | `Notify`               | Short notification for paused alerts           |
+The review can use `read_evidence` when already offered, or a scenario tool
+with MCP `readOnlyHint=true` and no positive `destructiveHint`. Panel captures
+are excluded. Tools without these annotations remain available during the
+original investigation. Hints are declarations by the server. Keep tool
+permissions and credentials scoped to the intended audience.
 
-The default `system` prompt describes the investigation goal (understand the
-alert, gather evidence, identify root cause, produce a markdown report) and
-rules (follow scenario, capture only listed screenshots, never fabricate, etc.).
-Because prompts live in the DB, you can tune behavior without redeploying.
+If there is no eligible tool or insufficient budget, the initial validated
+report stands. Otherwise the model can reply `DONE` or request a single new
+check. Reordered arguments still count as the same query. A local page must
+reveal a previously unseen entry. The check shares the original tool, step,
+context, time and cumulative token limits. The agent estimates room for two
+model turns before starting. The decision uses up to 1,024 output tokens.
+Only a useful result prompts a second, tool-free turn for the revised JSON.
 
-## User Message
+A revision must pass the same validation, keep the original direct references
+including subjects and line numbers, cite new evidence and preserve at least
+the original conflict count. A declined check, a failed optional request or
+an unusable revision leaves the initial validated report in place. Cancellation
+of the investigation itself still stops delivery. The review cannot recurse
+and is separate from the correction of an invalid initial submission.
 
-The Agent builds a single user message with all context:
+## Large tool results
 
-```
-## Alert
+The agent indexes each successful response once. The model receives at most
+`investigation.max_tool_result_bytes` per tool message (12 KiB by default).
+Structured results list the admitted values with copyable JSON pointers,
+even for short responses. Timestamp/value pairs mark the second element
+as the sample value. Plain text and root scalars retain the `sN#` convention.
+A partial view preserves original pointers and one-based line numbers. Keys are sorted within objects and
+arrays keep their original order. An oversized line is skipped in full.
+Narrow the MCP query when a value cannot fit. A partial view cannot establish
+a total or prove that a value is absent.
+
+When results are shortened, the model can call `read_evidence` to search
+the current investigation's admitted fields without another MCP request.
+For example, `{"source":"s1","contains":"/data/47/"}` selects matches in
+the pointer or value, using case-sensitive literal matching. To continue,
+reuse the same filter and pass the returned `offset` (matching entries to
+skip). Reads retain the original source ID and consume the normal tool and
+repeat budgets. Only values, subjects and lines shown to the model can be
+selected for a report. A previously shown reference stays valid after
+compaction. Go still resolves the unit and timestamp from the original row.
+
+After two newer tool batches, older messages over 1 KiB are compacted.
+These defaults also apply with `llm.context_limit: 0`. A positive limit
+enables an additional estimate for the entire request starting on the first
+turn. It includes schemas, messages, system instructions and a reserve of
+`llm.max_tokens`. The agent uses three JSON bytes per input token and adds
+any excess measured by the provider on the previous turn. It shortens tool
+messages oldest first, including the latest batch if necessary, and retains
+all call IDs. If the estimate still exceeds the window, the run stops with
+`incomplete`. Provider tokenization can differ from this estimate.
+
+## Investigation limits
+
+The [configuration](configuration.md) applies to every scenario. Each run
+starts with fresh counters and a fresh history of tool results.
+
+- The default budget is 40 tool attempts in total and at most ten per turn.
+  Failed attempts, local evidence reads and cached panel lookups count. Refusals and
+  `submit_report` do not consume tool attempts.
+- The soft budget of 150,000 tokens counts prompt and completion usage across
+  all investigation requests. It includes replayed messages. Missing usage
+  is estimated separately for each component at three JSON bytes per token.
+  Once the threshold is reached, no further MCP tools run. The request that
+  crosses the limit and one final request can exceed it. Set `llm.max_tokens`
+  separately to limit individual responses.
+- Each MCP call has a 30-second deadline including contention for its MCP client.
+  The agent reserves 10% of the initial remaining scenario time, capped at
+  ten seconds, for the report after tool use. Cancellation is cooperative.
+  Results arriving after the deadline cannot be used as evidence. A per-call
+  timeout leaves the investigation free to try another query if time remains.
+- For each tool and normalized JSON argument object, two consecutive identical
+  outputs block further repeats in this investigation. A changed result resets
+  the count. Repeated errors and empty results are compared by outcome category.
+  Successful screenshots use their separate per-run cache. An entire batch
+  blocked by the repeat check ends tool use. Raise the threshold if a scenario
+  intentionally polls for changes.
+- A response cut off with `finish_reason=length` is discarded with all its
+  proposed tool calls. One fresh attempt is allowed within the existing
+  budgets, independently of the report correction. A second truncation or
+  truncation on the final request stops the investigation.
+
+With usable evidence, reaching a budget triggers one tool-free request for a
+complete report. It must pass the usual evidence checks. Without observations
+or screenshots, the handler sends a short notice and skips the final request.
+
+## Report contract
+
+For a tool response marked `Evidence s1` with the following body
 
 ```json
-{ ...webhook payload... }
+[{"service":"api","cpu_percent":12},{"service":"worker","cpu_percent":95}]
 ```
 
-## Scenario: postgres-high-connections
+a valid submission is
 
-PostgreSQL high connections alert.
-Investigation steps:
-1. Query current connection count...
-...
-
-Time budget: 3m0s. Priority: high.
-```
-
-The entire JSON payload is included so the LLM can see labels, annotations, metric values,
-timestamps, fingerprint — and decide for itself what is important.
-
-## Tool Filtering
-
-A scenario can restrict the set of tools via the `tools` field:
-
-```go
-type FilteredExecutor struct {
-    executor ToolExecutor
-    allowed  map[string]struct{}
+```json
+{
+  "findings": [
+    {"id":"a","subject_ref":"s1#/0/service","value_ref":"s1#/0/cpu_percent"},
+    {"id":"b","subject_ref":"s1#/1/service","value_ref":"s1#/1/cpu_percent"},
+    {"id":"ratio","op":"div","left_id":"b","right_id":"a","places":1}
+  ],
+  "summary_ids":["b"],
+  "hypotheses":[{"text":"Possible contention","finding_ids":["b"]}],
+  "missing":["Historical baseline"]
 }
 ```
 
-- `Tools()` — returns only allowed tools (LLM does not see others)
-- `CallTool()` — proxies to the original executor without filtering (in case the LLM somehow discovers another tool)
+The chat summary for an alert named HighCPU is
+`HighCPU — service=worker · cpu_percent=95 (time unknown)`. The document shows both
+observations, references and the ordered calculation. Only the document
+contains hypotheses and missing information. Both note types must contain
+printable text without numeric characters. Hypotheses need supporting IDs.
+Unknown fields, repeated finding IDs, missing references, cross-row subjects
+and model-written summaries reject the submission.
 
-This reduces token costs and focuses the LLM on relevant tools.
+A draft is limited to 64 KiB, 64 findings and 16 notes. IDs start with a
+letter and can contain ASCII letters, digits, underscores and hyphens, up to
+32 characters. A summary selects whole findings by ID in order. By default the agent prefers the first recent finding eligible for chat,
+then falls back to the first finding. If none fits safely within 280 characters the message
+directs the reader to the document.
 
-## Timeout and Graceful Finish
+## Measurement time
 
-There are two completion mechanisms:
+Go checks each selected observation against the time of report validation.
+The default maximum age is five minutes. Set `investigation.max_sample_age`
+to a positive duration appropriate to the collection interval. The agent
+also checks the latest known `startsAt` among firing alerts in the group.
+A sample must be at or after every known firing start to qualify as recent
+for the shared summary. Resolved alerts do not move this boundary.
 
-### Context timeout
+The agent reads sibling `timestamp` fields and timestamps in `value` or
+`values` pairs. Supported formats include RFC 3339 with an explicit zone,
+Unix seconds with up to nine fractional digits, and integer milliseconds,
+microseconds or nanoseconds with 13, 16 or 19 digits respectively. Receipt
+time and timestamps embedded in unstructured log text cannot establish age.
 
-The timeout is taken from `scenario.Timeout` and set via `context.WithTimeout` in the webhook handler.
-When the context is cancelled:
-1. Agent catches `ctx.Err()` at the beginning of an iteration
-2. Or the LLM call returns an error due to a cancelled context
-3. In both cases — `timeoutFinish()` is called
+- Future, malformed, pre-alert and historical samples stay in the document.
+  Chat omits them. When all selected measurements are excluded, chat warns
+  that no recent sample was selected.
+- A newer usable point in the same `values` series supersedes an older one,
+  even if the points are unordered. Repeated queries also supersede older
+  readings at the same pointer with matching unit and record context.
+- An observation without a recognized time field can still be useful.
+  Its summary and report explicitly say `time unknown`.
+- Calculations inherit the most restrictive time classification of their
+  operands. Historical baselines remain available for comparison.
+- If the selected timed evidence is ineligible and no recent observation
+  exists, the agent can perform one [freshness check](#planning-and-stopping).
+  A source attribution outside the window also triggers this check.
+  An earlier report reused after review is checked again for expired samples.
 
-### Max iterations
+## Diagnosis
 
-Hard limit — **20 iterations** of the tool-use loop. Each iteration allows up to **10 tool calls**.
-Protection against infinite loops. After 20 iterations — `timeoutFinish()` is also called.
+The report separates observations, hypotheses, missing evidence and root
+cause. The agent derives the diagnosis from the submitted references.
+There is no model-supplied confidence score or confirmed state.
 
-### timeoutFinish()
+Each hypothesis needs direct observations in `finding_ids`. Use optional
+`counter_ids` for observations that challenge the same explanation.
+For example, if observation `a` shows a growing backlog and `b` shows the
+consumer is keeping up, the model can submit this hypothesis.
 
-```go
-func (a *Agent) timeoutFinish(ctx context.Context, messages []llm.Message) (*Result, error)
+```json
+{"text":"Consumer slowdown","finding_ids":["a"],"counter_ids":["b"]}
 ```
 
-1. Adds a user message: _"Time is up. Provide your investigation report now based on what you have gathered so far."_
-2. Makes one final LLM call **without tools** (so the LLM cannot stall)
-3. Generates a summary from the report via a separate LLM call
-4. Returns Result with summary, report, and collected images
+Both lists must refer to distinct direct observations within that hypothesis.
+A calculation, a renamed copy or a repeated identical observation cannot
+serve as another supporting or opposing finding. The comparison uses the
+normalized query, pointer, sample time, selected line and value. The same
+query with reordered JSON object keys still counts once.
 
-## Summary Generation
+For a source that explicitly provides a textual `root_cause` or `rootCause`
+field, select the complete field as a finding and optionally set
+`root_cause_id` to that finding's ID. The report attributes the statement
+to its source. The chat summary omits those fields. An ordinary measurement,
+calculation or excerpt cannot fill this role. Other possible causes belong
+in hypotheses.
 
-After the investigation completes, a separate LLM call generates a 1-2 sentence summary:
+The first applicable rule determines the diagnosis.
 
-```
-Format: <OK/WARNING/CRITICAL> <alert name> at <value>. <root cause>.
-```
+| Condition | Status |
+|---|---|
+| A repeated sample disagrees or a hypothesis has counterevidence | `conflicting` |
+| Missing evidence, a freshness gap or an outdated source attribution | `insufficient` |
+| A source claim is explicitly referenced by `root_cause_id` | `source_reported` |
+| A hypothesis cites support from multiple distinct tool queries | `hypothesis` |
+| Each hypothesis relies on a single query | `insufficient` |
+| Only observations or calculations were submitted | `observations_only` |
 
-- Max 280 characters, truncated to last sentence if over 500 chars
-- Token budget for this call is configurable via `llm.summary_max_tokens` (default `4096`)
-- Reasoning models (e.g. gpt-5-mini) need large budgets because reasoning tokens count toward `max_completion_tokens`
-- If generation fails, summary is empty and the full report is sent as the message instead
+For each selected sample with a timestamp, the agent checks other stored
+responses to the same tool and normalized arguments. It compares the exact
+pointer, sample instant, unit, sibling fields and direct `metric` and `labels`
+fields. Equivalent decimal values such as `12` and `12.0` agree. A mismatch
+adds a source reference to the document even when the model selected only
+one reading. Chat shows a conflict warning without selecting a value.
 
-## Image Collection
+This check deliberately skips comparisons across queries, shifted array
+indices, different times and missing timestamps. For these cases the model
+can cite counterevidence explicitly. Query diversity alone cannot establish
+independence, relevance or causality. Review the observations and their
+relationship to the incident.
 
-During the tool-use loop, the Agent collects images from tool results:
+## What counts as evidence
 
-```go
-if len(toolResult.Images) > 0 {
-    images = append(images, toolResult.Images...)
-}
-```
+Each run keeps tool names, call IDs, arguments, UTC receipt times, original
+responses and an index of eligible scalar values. Receipt time is independent
+of measurement time. Duplicate numbers retain separate origins. The run
+budgets 8 MiB for responses, arguments and indexed paths, 65,536 numeric
+matches and 65,536 scalar fields. An oversized response is excluded as a
+whole. These limits do not bound total process memory.
 
-Images come from MCP tools like `get_panel_image` — these are screenshots
-of dashboard panels or entire dashboards in PNG format.
+References use a run-local ordinal, `#` and a JSON Pointer from the original
+root. Include envelope keys, escape `~` as `~0` and `/` as `~1`. For a
+plain text result use `s1#` and optionally a one-based `line` to quote one
+complete line. Selected values must be printable and at most 1,024 bytes.
+Narrow large queries. The agent prefers structured MCP content, follows
+`result`, `results`, `data` and `items` envelopes, and excludes recognized
+failures, empty results, metadata outside the payload and screenshots.
 
-Collected images:
-- Are returned in `Result.Images`
-- The webhook handler sends them to Telegram as separate photos
+Subjects must belong to the same record, including nested `metric` or
+`labels` fields. For `value` or `values` timestamp/value pairs the renderer
+keeps the source timestamp and looks up labels on the parent series.
+Explicit sibling `unit` and `timestamp` fields provide additional context.
+The renderer preserves field names. Missing units are never inferred.
 
-## Tool Error Handling
+## Calculations and limitations
 
-If `CallTool` returns an error — the Agent **does not stop**:
+Use earlier direct findings as operands for `round`, `add`, `sub`, `mul`,
+`div` and `percent`. Round takes only a left operand. Percent computes
+100 times left divided by right. Values must be decimal scalars of at most
+64 characters with exponents from −308 to 308. Arithmetic uses exact
+rationals until rounding to zero through nine decimal places. Zero divisors
+and nested calculations are rejected. Binary operations other than
+multiplication require matching explicit unit fields.
 
-```go
-if callErr != nil {
-    content = fmt.Sprintf("error: %v", callErr)
-}
-```
+A valid reference does not prove that the model chose a relevant query,
+time window, operand order or explanation. Source text can be sensitive.
+Scope the MCP tools and their results to the destination audience.
 
-The error is passed to the LLM as a text tool result. The LLM sees that the tool
-failed and can:
-- Try a different tool
-- Continue with other data
-- Note the issue in the report
+## Prompts and status notifications
 
-## LLM Provider
+The system prompt includes the shared report contract. Scenario instructions
+still control what to investigate. The legacy summary prompt stays in storage
+for compatibility and is unused. Existing custom prompts are preserved.
+Remove old Markdown output instructions or inline calculation templates from
+custom prompts to reduce conflicting instructions.
 
-The Agent works with the `llm.Provider` abstraction, not with a specific API directly.
-The provider is selected at startup from `llm.provider` (`openai` or `anthropic`).
-
-Two implementations ship today:
-
-- `internal/llm/openai/openai.go` — OpenAI Chat Completions API with function
-  calling. Works with any OpenAI-compatible API via `base_url`.
-- `internal/llm/anthropic/anthropic.go` — Anthropic Messages API (Claude). It
-  streams and accumulates the response to avoid HTTP timeouts on large
-  `max_tokens` values, and supports prompt caching plus adaptive thinking.
-
-Format conversion (OpenAI):
-- `llm.Tool` → OpenAI `FunctionDefinition`
-- `llm.Message` with `ToolCalls` → OpenAI assistant message with function calls
-- `llm.Message` with `ToolCallID` → OpenAI tool message
-- OpenAI finish reason `"tool_calls"` → `llm.FinishReasonToolCall`
-
-Format conversion (Anthropic):
-- `llm.Tool` → Anthropic `tool` with an input JSON schema
-- `llm.Message` with `ToolCalls` → assistant message with `tool_use` blocks
-- consecutive `llm.Message` with `ToolCallID` → one user message of coalesced
-  `tool_result` blocks (the Messages API requires alternating turns)
-- `llm.ThinkingBlock` is echoed back, signatures intact, ahead of `tool_use`
-- Anthropic stop reason `tool_use` → `llm.FinishReasonToolCall`
-
-### Reasoning / thinking
-
-When `reasoning_effort` is set, the provider enables its reasoning mode. For
-Anthropic the returned thinking blocks are carried in `llm.ChatResponse.Thinking`
-and replayed on the next assistant turn (signatures preserved) — the API rejects
-a tool-use turn otherwise. OpenAI's reasoning is hidden, so no blocks are
-returned. See [configuration.md](configuration.md#reasoning--thinking-reasoning_effort)
-for the per-provider details.
+Paused and resolved notifications bypass investigation. A shared
+`grafana_state_reason=Paused` takes precedence over `status=resolved`.
+A resolution due to `NoData` produces a fixed message that explicitly leaves
+recovery unconfirmed. Model-generated status text must use the expected
+status prefix and its numbers must be present in alert labels.

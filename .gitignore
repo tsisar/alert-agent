@@ -37,3 +37,6 @@ CLAUDE.md
 
 # Impeccable review captures (transient evidence, regenerated on demand)
 /.impeccable/review/
+
+# Private local investigations
+*.private.replay.json

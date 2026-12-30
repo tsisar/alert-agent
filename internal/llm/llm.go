@@ -9,6 +9,7 @@ type Provider interface {
 }
 
 type ChatRequest struct {
+	RequireTool  bool `json:",omitempty"`
 	Model        string
 	SystemPrompt string
 	Messages     []Message
@@ -17,11 +18,12 @@ type ChatRequest struct {
 }
 
 type ChatResponse struct {
-	Content      string
-	ToolCalls    []ToolCall
-	Thinking     []ThinkingBlock // reasoning blocks that must be echoed back on the next turn (Anthropic)
-	FinishReason FinishReason
-	PromptTokens int
+	Content          string
+	ToolCalls        []ToolCall
+	Thinking         []ThinkingBlock `json:"-"` // reasoning blocks that must be echoed back on the next turn (Anthropic)
+	FinishReason     FinishReason
+	PromptTokens     int
+	CompletionTokens int
 }
 
 // ThinkingBlock holds a provider's reasoning output. Some providers (Anthropic)
@@ -48,7 +50,7 @@ type Message struct {
 	Content    string
 	ToolCalls  []ToolCall      // present when Role == RoleAssistant and model calls tools
 	ToolCallID string          // present when Role == RoleTool
-	Thinking   []ThinkingBlock // present when Role == RoleAssistant and the provider returned reasoning
+	Thinking   []ThinkingBlock `json:",omitempty"` // present when Role == RoleAssistant and the provider returned reasoning
 }
 
 type ToolCall struct {
@@ -59,11 +61,13 @@ type ToolCall struct {
 
 // ToolResult holds the output of a single tool invocation.
 type ToolResult struct {
-	Content string
-	Images  [][]byte
+	Content      string
+	Images       [][]byte
+	ImageCapture bool // True even for a cached or deduplicated capture.
 }
 
 type Tool struct {
+	ReadOnly    bool `json:",omitempty"` // Explicit MCP hint, retained in replay recordings.
 	Name        string
 	Description string
 	Parameters  map[string]any // JSON Schema
@@ -73,5 +77,6 @@ type FinishReason string
 
 const (
 	FinishReasonStop     FinishReason = "stop"
+	FinishReasonLength   FinishReason = "length"
 	FinishReasonToolCall FinishReason = "tool_call"
 )

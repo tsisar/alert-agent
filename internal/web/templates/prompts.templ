@@ -14,25 +14,19 @@ func promptStages(p *storage.PromptSet) []promptStage {
 		{
 			Key:   "system",
 			Label: "System",
-			Note:  "Sent before every investigation. Sets the agent's role, its limits and the shape of the report.",
+			Note:  "Sent before every investigation. Sets the agent's role and investigation priorities.",
 			Value: p.System,
-		},
-		{
-			Key:   "summary",
-			Label: "Summary",
-			Note:  "Turns a finished investigation into the message that reaches Telegram or Slack.",
-			Value: p.Summary,
 		},
 		{
 			Key:   "resolved",
 			Label: "Resolved",
-			Note:  "Used when an alert stops firing, so the thread is closed rather than left open.",
+			Note:  "Used when an alert stops firing.",
 			Value: p.Resolved,
 		},
 		{
 			Key:   "paused",
 			Label: "Paused",
-			Note:  "Used when an investigation is cut short — the timeout elapsed or the tool budget ran out.",
+			Note:  "Used when Grafana reports a paused alert.",
 			Value: p.Paused,
 		},
 	}
@@ -40,7 +34,7 @@ func promptStages(p *storage.PromptSet) []promptStage {
 
 templ PromptsPage(prompts *storage.PromptSet) {
 	@Layout("Prompts", "prompts") {
-		@PageHead("Prompts", "Four templates shared by every scenario. A scenario's own instructions are added to the System prompt. Saved changes apply to the next alert.") {
+		@PageHead("Prompts", "Scenarios add their instructions to the System prompt. Reports and summaries are rendered from verified observations. Saved changes apply to the next alert.") {
 		}
 		<div class="tabs" role="tablist" aria-label="Prompt templates" data-tabs>
 			for _, stage := range promptStages(prompts) {

@@ -546,3 +546,28 @@ func TestNewClient_Headers(t *testing.T) {
 		})
 	}
 }
+
+func TestExtractStructuredResult(t *testing.T) {
+	got, err := extractResult(&mcp.CallToolResult{
+		Content:           []mcp.Content{mcp.TextContent{Text: "wrong value 97"}, mcp.ImageContent{Data: "cG5n"}},
+		StructuredContent: map[string]any{"actual": 54.45},
+	})
+	if err != nil || got.Content != `{"actual":54.45}` || len(got.Images) != 1 {
+		t.Fatalf("result=%+v err=%v", got, err)
+	}
+}
+
+func TestToolReadOnlyHint(t *testing.T) {
+	for _, tc := range []struct {
+		read, destructive *bool
+		want              bool
+	}{
+		{nil, nil, false}, {mcp.ToBoolPtr(false), nil, false}, {mcp.ToBoolPtr(true), nil, true},
+		{mcp.ToBoolPtr(true), mcp.ToBoolPtr(false), true}, {mcp.ToBoolPtr(true), mcp.ToBoolPtr(true), false},
+	} {
+		tool := convertTool(mcp.Tool{Annotations: mcp.ToolAnnotation{ReadOnlyHint: tc.read, DestructiveHint: tc.destructive}})
+		if tool.ReadOnly != tc.want {
+			t.Errorf("got ReadOnly=%t, want %t", tool.ReadOnly, tc.want)
+		}
+	}
+}

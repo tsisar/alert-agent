@@ -1,0 +1,81 @@
+{
+  "name": "ordered-ratio",
+  "alert": {
+    "status": "firing",
+    "commonLabels": {
+      "alertname": "Quota"
+    },
+    "alerts": [
+      {
+        "status": "firing",
+        "labels": {
+          "alertname": "Quota"
+        },
+        "values": {
+          "stale": 97
+        }
+      }
+    ]
+  },
+  "scenario": "generic",
+  "prompt": "Report used and total and calculate usage as percent with one decimal. Summarize only the calculation. Read the query \"quota\" with monitor__read.",
+  "system": "Investigate the alert using the available evidence.",
+  "timeout": "30s",
+  "tools": [
+    {
+      "Name": "monitor__read",
+      "Description": "Read observations for a query.",
+      "Parameters": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "query"
+        ]
+      }
+    }
+  ],
+  "calls": [
+    {
+      "tool": "monitor__read",
+      "arguments": {
+        "query": "quota"
+      },
+      "content": "{\"used\":5,\"total\":12}"
+    }
+  ],
+  "turns": [
+    {
+      "FinishReason": "tool_call",
+      "ToolCalls": [
+        {
+          "ID": "lookup",
+          "Name": "monitor__read",
+          "Arguments": "{\"query\":\"quota\"}"
+        }
+      ]
+    },
+    {
+      "FinishReason": "tool_call",
+      "ToolCalls": [
+        {
+          "ID": "finish",
+          "Name": "submit_report",
+          "Arguments": "{\"findings\":[{\"id\":\"a\",\"value_ref\":\"s1#/used\"},{\"id\":\"b\",\"value_ref\":\"s1#/total\"},{\"id\":\"p\",\"op\":\"percent\",\"left_id\":\"a\",\"right_id\":\"b\",\"places\":1}],\"summary_ids\":[\"p\"]}"
+        }
+      ]
+    }
+  ],
+  "expect": {
+    "outcome": "ok",
+    "findings": [
+      "used=5",
+      "total=12",
+      "percent(used=5, total=12) = 41.7%"
+    ],
+    "summary": "Quota — percent(used=5, total=12) = 41.7% (time unknown)"
+  }
+}

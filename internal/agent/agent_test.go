@@ -2,7 +2,9 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,7 +19,6 @@ type mockProvider struct {
 	responses []*llm.ChatResponse
 	calls     int
 	requests  []*llm.ChatRequest
-	afterCall func(calls int) // optional hook invoked after each response is selected
 }
 
 func (m *mockProvider) ChatCompletion(_ context.Context, req *llm.ChatRequest) (*llm.ChatResponse, error) {
@@ -27,9 +28,6 @@ func (m *mockProvider) ChatCompletion(_ context.Context, req *llm.ChatRequest) (
 	}
 	resp := m.responses[m.calls]
 	m.calls++
-	if m.afterCall != nil {
-		m.afterCall(m.calls)
-	}
 	return resp, nil
 }
 
@@ -103,27 +101,20 @@ func testPrompts() storage.PromptRepository {
 	}
 }
 
-func TestRun_SimpleCompletion(t *testing.T) {
-	provider := &mockProvider{
-		responses: []*llm.ChatResponse{
-			{Content: "CPU is fine. Severity: OK", FinishReason: llm.FinishReasonStop},
-		},
-	}
-	executor := &mockExecutor{tools: testTools}
-
-	ag := New(provider, executor, testLLMConfig(), testPrompts())
-	result, err := ag.Run(context.Background(), testPayload(), testScenario())
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if result.Report != "CPU is fine. Severity: OK" {
-		t.Fatalf("unexpected report: %q", result.Report)
-	}
-	if provider.calls != 1 {
-		t.Fatalf("expected 1 LLM call, got %d", provider.calls)
-	}
-	if provider.requests[0].SystemPrompt != "You are a test agent." {
-		t.Fatal("system prompt not passed to provider")
+func TestRun_NoTools(t *testing.T) {
+	for _, scTools := range [][]string{nil, {"missing"}} {
+		p := &mockProvider{}
+		sc := testScenario()
+		sc.Tools = scTools
+		executor := &mockExecutor{}
+		if len(scTools) > 0 {
+			executor.tools = testTools
+		}
+		ag := New(p, executor, testLLMConfig(), testPrompts())
+		result, err := ag.Run(context.Background(), testPayload(), sc)
+		if result != nil || !errors.Is(err, ErrNoEvidence) || len(p.requests) != 0 {
+			t.Fatalf("unexpected result %v, error %v, requests %d", result, err, len(p.requests))
+		}
 	}
 }
 
@@ -137,7 +128,7 @@ func TestRun_ToolUseLoop(t *testing.T) {
 				},
 			},
 			{
-				Content:      "Service is up. Severity: OK",
+				Content:      rootDraft,
 				FinishReason: llm.FinishReasonStop,
 			},
 		},
@@ -149,7 +140,7 @@ func TestRun_ToolUseLoop(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if result.Report != "Service is up. Severity: OK" {
+	if !strings.Contains(result.Report, "query_prometheus=called:query_prometheus") {
 		t.Fatalf("unexpected report: %q", result.Report)
 	}
 	if provider.calls != 2 {
@@ -161,7 +152,7 @@ func TestRun_ToolUseLoop(t *testing.T) {
 	for _, msg := range secondReq.Messages {
 		if msg.Role == llm.RoleTool && msg.ToolCallID == "call_1" {
 			foundToolMsg = true
-			if msg.Content != "called:query_prometheus" {
+			if msg.Content != "Evidence s1\ncalled:query_prometheus" {
 				t.Fatalf("unexpected tool result: %q", msg.Content)
 			}
 		}
@@ -182,7 +173,7 @@ func TestRun_MultipleToolCalls(t *testing.T) {
 				},
 			},
 			{
-				Content:      "Report with evidence. Severity: WARNING",
+				Content:      rootDraft,
 				FinishReason: llm.FinishReasonStop,
 			},
 		},
@@ -194,7 +185,7 @@ func TestRun_MultipleToolCalls(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if result.Report != "Report with evidence. Severity: WARNING" {
+	if !strings.Contains(result.Report, "query_prometheus=called:query_prometheus") {
 		t.Fatalf("unexpected report: %q", result.Report)
 	}
 
@@ -211,35 +202,41 @@ func TestRun_MultipleToolCalls(t *testing.T) {
 }
 
 func TestRun_Timeout(t *testing.T) {
-	provider := &mockProvider{
-		responses: []*llm.ChatResponse{
-			{Content: "Partial report. Severity: WARNING", FinishReason: llm.FinishReasonStop},
-		},
-	}
-	executor := &mockExecutor{tools: testTools}
-
+	p := &mockProvider{}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-
-	ag := New(provider, executor, testLLMConfig(), testPrompts())
+	ag := New(p, &mockExecutor{tools: testTools}, testLLMConfig(), testPrompts())
 	result, err := ag.Run(ctx, testPayload(), testScenario())
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+	if result != nil || !errors.Is(err, context.Canceled) || len(p.requests) != 0 {
+		t.Fatalf("unexpected result %v, error %v, requests %d", result, err, len(p.requests))
 	}
-	if result.Report != "Partial report. Severity: WARNING" {
-		t.Fatalf("unexpected report: %q", result.Report)
-	}
+}
 
-	lastReq := provider.requests[0]
-	lastMsg := lastReq.Messages[len(lastReq.Messages)-1]
-	if lastMsg.Role != llm.RoleUser {
-		t.Fatal("expected last message to be user (timeout)")
+type timeoutAfterPanel struct{ t *testing.T }
+
+func (p timeoutAfterPanel) ChatCompletion(_ context.Context, req *llm.ChatRequest) (*llm.ChatResponse, error) {
+	if len(req.Messages) == 1 {
+		return &llm.ChatResponse{FinishReason: llm.FinishReasonToolCall, ToolCalls: []llm.ToolCall{{ID: "panel", Name: "get_panel_image", Arguments: "{}"}}, Thinking: []llm.ThinkingBlock{{Signature: "signed"}}}, nil
 	}
-	if lastMsg.Content != "Time is up. Provide your investigation report now based on what you have gathered so far." {
-		t.Fatalf("unexpected timeout message: %q", lastMsg.Content)
+	if len(req.Messages[1].Thinking) != 1 || req.Messages[1].Thinking[0].Signature != "signed" {
+		p.t.Fatal("lost provider signature")
 	}
-	if len(lastReq.Tools) != 0 {
-		t.Fatalf("expected no tools in timeout call, got %d", len(lastReq.Tools))
+	return nil, context.DeadlineExceeded
+}
+
+func TestRun_TimeoutKeepsImages(t *testing.T) {
+	for _, send := range []bool{false, true} {
+		sc := testScenario()
+		sc.SendImages = send
+		ex := &mockExecutor{tools: testTools, toolImages: map[string][]byte{"get_panel_image": []byte("png")}}
+		result, err := New(timeoutAfterPanel{t}, ex, testLLMConfig(), testPrompts()).Run(t.Context(), testPayload(), sc)
+		var timeout *TimeoutWithImages
+		if result != nil || !errors.Is(err, context.DeadlineExceeded) || errors.As(err, &timeout) != send {
+			t.Fatalf("result=%v err=%v", result, err)
+		}
+		if send && (len(timeout.Images) != 1 || string(timeout.Images[0]) != "png") {
+			t.Fatal("missing completed image")
+		}
 	}
 }
 
@@ -249,12 +246,12 @@ func TestRun_MaxIterations(t *testing.T) {
 		responses[i] = &llm.ChatResponse{
 			FinishReason: llm.FinishReasonToolCall,
 			ToolCalls: []llm.ToolCall{
-				{ID: fmt.Sprintf("call_%d", i), Name: "query_prometheus", Arguments: `{}`},
+				{ID: fmt.Sprintf("call_%d", i), Name: "query_prometheus", Arguments: fmt.Sprintf(`{"step":%d}`, i)},
 			},
 		}
 	}
 	responses[maxIterations] = &llm.ChatResponse{
-		Content:      "Max iterations reached. Severity: CRITICAL",
+		Content:      rootDraft,
 		FinishReason: llm.FinishReasonStop,
 	}
 
@@ -266,7 +263,7 @@ func TestRun_MaxIterations(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if result.Report != "Max iterations reached. Severity: CRITICAL" {
+	if !strings.Contains(result.Report, "query_prometheus=called:query_prometheus") {
 		t.Fatalf("unexpected report: %q", result.Report)
 	}
 }
@@ -274,7 +271,11 @@ func TestRun_MaxIterations(t *testing.T) {
 func TestRun_ToolFiltering(t *testing.T) {
 	provider := &mockProvider{
 		responses: []*llm.ChatResponse{
-			{Content: "Done", FinishReason: llm.FinishReasonStop},
+			{
+				FinishReason: llm.FinishReasonToolCall,
+				ToolCalls:    []llm.ToolCall{{ID: "call_1", Name: "query_prometheus", Arguments: `{}`}},
+			},
+			{Content: rootDraft, FinishReason: llm.FinishReasonStop},
 		},
 	}
 	executor := &mockExecutor{tools: testTools}
@@ -307,7 +308,7 @@ func TestRun_CollectsImages(t *testing.T) {
 				},
 			},
 			{
-				Content:      "Report with screenshot. Severity: OK",
+				Content:      "Unsupported screenshot measurement: 97%",
 				FinishReason: llm.FinishReasonStop,
 			},
 		},
@@ -321,6 +322,9 @@ func TestRun_CollectsImages(t *testing.T) {
 	result, err := ag.Run(context.Background(), testPayload(), testScenario())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
+	}
+	if strings.Contains(result.Summary+result.Report, "97") {
+		t.Fatal("image capture allowed an invented number")
 	}
 	if len(result.Images) != 1 {
 		t.Fatalf("expected 1 image, got %d", len(result.Images))
@@ -330,82 +334,21 @@ func TestRun_CollectsImages(t *testing.T) {
 	}
 }
 
-func TestRun_TimeoutKeepsImages(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	provider := &mockProvider{
-		responses: []*llm.ChatResponse{
-			{
-				FinishReason: llm.FinishReasonToolCall,
-				ToolCalls: []llm.ToolCall{
-					{ID: "call_1", Name: "get_panel_image", Arguments: `{}`},
-				},
-			},
-			{
-				Content:      "Timed-out report with screenshot. Severity: WARNING",
-				FinishReason: llm.FinishReasonStop,
-			},
-		},
-	}
-	// Cancel the context once the first (tool-call) response has been served,
-	// forcing the run into timeoutFinish before the second iteration.
-	provider.afterCall = func(calls int) {
-		if calls == 1 {
-			cancel()
-		}
-	}
-	executor := &mockExecutor{
-		tools:      testTools,
-		toolImages: map[string][]byte{"get_panel_image": []byte("fake-png-data")},
-	}
-
-	ag := New(provider, executor, testLLMConfig(), testPrompts())
-	result, err := ag.Run(ctx, testPayload(), testScenario())
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(result.Images) != 1 {
-		t.Fatalf("expected 1 image to survive timeout, got %d", len(result.Images))
-	}
-	if string(result.Images[0]) != "fake-png-data" {
-		t.Fatalf("unexpected image data: %q", result.Images[0])
-	}
-}
-
 func TestRun_ToolCallError(t *testing.T) {
-	provider := &mockProvider{
-		responses: []*llm.ChatResponse{
-			{
-				FinishReason: llm.FinishReasonToolCall,
-				ToolCalls: []llm.ToolCall{
-					{ID: "call_1", Name: "nonexistent_tool", Arguments: `{}`},
-				},
-			},
-			{
-				Content:      "Tool failed, but report is here. Severity: WARNING",
-				FinishReason: llm.FinishReasonStop,
-			},
-		},
-	}
-	executor := &mockExecutor{
-		tools:    testTools,
-		failTool: "nonexistent_tool",
-	}
-
-	ag := New(provider, executor, testLLMConfig(), testPrompts())
-	result, err := ag.Run(context.Background(), testPayload(), testScenario())
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if result.Report != "Tool failed, but report is here. Severity: WARNING" {
-		t.Fatalf("unexpected report: %q", result.Report)
-	}
-
-	secondReq := provider.requests[1]
-	for _, msg := range secondReq.Messages {
-		if msg.Role == llm.RoleTool && msg.ToolCallID == "call_1" {
-			if msg.Content[:6] != "error:" {
-				t.Fatalf("expected error in tool result, got %q", msg.Content)
-			}
+	for _, name := range []string{"nonexistent_tool", "query_prometheus"} {
+		p := &mockProvider{responses: []*llm.ChatResponse{
+			{FinishReason: llm.FinishReasonToolCall, ToolCalls: []llm.ToolCall{{ID: "first", Name: name, Arguments: "{}"}}},
+			{FinishReason: llm.FinishReasonStop, Content: "CPU 97%"},
+			{FinishReason: llm.FinishReasonStop, Content: "CPU 97%"},
+		}}
+		ag := New(p, &mockExecutor{tools: testTools, failTool: name}, testLLMConfig(), testPrompts())
+		result, err := ag.Run(context.Background(), testPayload(), testScenario())
+		if !errors.Is(err, ErrNoEvidence) || result != nil {
+			t.Fatalf("accepted failed call %s: %v, %v", name, result, err)
+		}
+		last := p.requests[1].Messages
+		if !strings.HasPrefix(last[len(last)-1].Content, "error:") {
+			t.Fatalf("missing error response: %v", last)
 		}
 	}
 }
@@ -433,4 +376,121 @@ func contains(s, substr string) bool {
 		}
 	}
 	return false
+}
+
+func TestRun_NoToolCallsIsCorrectedOnce(t *testing.T) {
+	provider := &mockProvider{
+		responses: []*llm.ChatResponse{
+			{Content: "Quota 300000, usage 299590 (99.86%).", FinishReason: llm.FinishReasonStop},
+			{
+				FinishReason: llm.FinishReasonToolCall,
+				ToolCalls:    []llm.ToolCall{{ID: "call_1", Name: "query_prometheus", Arguments: `{}`}},
+			},
+			{Content: rootDraft, FinishReason: llm.FinishReasonStop},
+			{Content: "Verified summary", FinishReason: llm.FinishReasonStop},
+		},
+	}
+	executor := &mockExecutor{tools: testTools}
+
+	ag := New(provider, executor, testLLMConfig(), testPrompts())
+	result, err := ag.Run(context.Background(), testPayload(), testScenario())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !strings.Contains(result.Report, "query_prometheus=called:query_prometheus") {
+		t.Fatalf("Report = %q, want %q", result.Report, rootDraft)
+	}
+	if result.Summary != "HighCPU — query_prometheus=called:query_prometheus (time unknown)" {
+		t.Fatalf("Summary = %q, want %q", result.Summary, "HighCPU — query_prometheus=called:query_prometheus (time unknown)")
+	}
+
+	retry := provider.requests[1].Messages
+	last := retry[len(retry)-1]
+	if last.Role != llm.RoleUser || !strings.Contains(last.Content, "did not call any tools") {
+		t.Fatalf("second request must end with a correction message, got %+v", last)
+	}
+}
+
+func TestRun_NoToolCallsAfterCorrectionFails(t *testing.T) {
+	provider := &mockProvider{
+		responses: []*llm.ChatResponse{
+			{Content: "Made-up report", FinishReason: llm.FinishReasonStop},
+			{Content: "Still made up", FinishReason: llm.FinishReasonStop},
+		},
+	}
+	executor := &mockExecutor{tools: testTools}
+
+	ag := New(provider, executor, testLLMConfig(), testPrompts())
+	result, err := ag.Run(context.Background(), testPayload(), testScenario())
+	if !errors.Is(err, ErrNoToolCalls) {
+		t.Fatalf("err = %v, want ErrNoToolCalls", err)
+	}
+	if result != nil {
+		t.Fatalf("result = %+v, want nil", result)
+	}
+	if provider.calls != 2 {
+		t.Fatalf("LLM calls = %d, want 2", provider.calls)
+	}
+}
+
+func TestRun_RawJSONReportFails(t *testing.T) {
+	jsonReport := "```json\n{\"svc\": \"darkowl\", \"percent\": 99.86}\n```"
+	provider := &mockProvider{
+		responses: []*llm.ChatResponse{
+			{
+				FinishReason: llm.FinishReasonToolCall,
+				ToolCalls:    []llm.ToolCall{{ID: "call_1", Name: "query_prometheus", Arguments: `{}`}},
+			},
+			{Content: jsonReport, FinishReason: llm.FinishReasonStop},
+			{Content: `{"svc": "darkowl"}`, FinishReason: llm.FinishReasonStop},
+		},
+	}
+	executor := &mockExecutor{tools: testTools}
+
+	ag := New(provider, executor, testLLMConfig(), testPrompts())
+	_, err := ag.Run(context.Background(), testPayload(), testScenario())
+	if !errors.Is(err, ErrInvalidReport) {
+		t.Fatalf("err = %v, want ErrInvalidReport", err)
+	}
+}
+
+func TestSummaryNeverCutsAMeasurement(t *testing.T) {
+	summary, err := renderSummary("HighCPU", []string{"a"}, map[string]fact{"a": {text: strings.Repeat("а", 280) + " 97%", scalar: "97"}})
+	if err != nil || summary != "HighCPU — see investigation report." {
+		t.Fatalf("unexpected summary %q, %v", summary, err)
+	}
+}
+
+func TestCheckText(t *testing.T) {
+	for _, tt := range []struct {
+		text string
+		want error
+	}{
+		{"CPU is at 95%.", nil}, {"  ", ErrIncompleteReport}, {`{"percent":99.86}`, ErrRawJSONReport},
+		{"```json\n{\"percent\": 99.86}\n```", ErrRawJSONReport},
+		{"```\n[1,2]\n```", ErrRawJSONReport}, {"{not json} but a report", nil},
+	} {
+		if got := checkText(tt.text); !errors.Is(got, tt.want) {
+			t.Errorf("checkText(%q)=%v, want %v", tt.text, got, tt.want)
+		}
+	}
+}
+
+func TestTemplatePlaceholder(t *testing.T) {
+	tests := []struct {
+		text string
+		want bool
+	}{
+		{"CRITICAL <alert name> at 99.86.", true},
+		{"Quota of <service_name> is low", true},
+		{"<b>CRITICAL</b> darkowl at 99.86%", false},
+		{"line one<br>line two", false},
+		{"usage < 50 and quota > 10", false},
+		{"darkowl quota at 99.86%", false},
+	}
+	for _, tt := range tests {
+		if got := templatePlaceholder.MatchString(tt.text); got != tt.want {
+			t.Errorf("templatePlaceholder.MatchString(%q) = %v, want %v", tt.text, got, tt.want)
+		}
+	}
 }

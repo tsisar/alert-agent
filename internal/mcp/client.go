@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"sort"
 	"strings"
-	"sync"
 
 	mcpclient "github.com/mark3labs/mcp-go/client"
 	"github.com/mark3labs/mcp-go/client/transport"
@@ -31,14 +30,17 @@ func parseToolName(namespaced string) (serverName, toolName string) {
 
 // Client wraps a single MCP server connection with automatic reconnect.
 type Client struct {
-	mu     sync.Mutex
-	name   string
-	cfg    ServerConfig
-	client *mcpclient.Client
+	// Serialize access to the shared transport, including reconnects.
+	busy     chan struct{}
+	lifetime context.Context
+	cancel   context.CancelFunc
+	name     string
+	cfg      ServerConfig
+	client   *mcpclient.Client
 }
 
 func newClient(ctx context.Context, name string, cfg ServerConfig) (*Client, error) {
-	cl := &Client{name: name, cfg: cfg}
+	cl := &Client{name: name, cfg: cfg, busy: make(chan struct{}, 1), lifetime: ctx}
 	if err := cl.connect(ctx); err != nil {
 		return nil, err
 	}
@@ -82,7 +84,19 @@ func (c *Client) connect(ctx context.Context) error {
 		return err
 	}
 
-	if err := mcpClient.Start(ctx); err != nil {
+	// SSE reads from the Start context for the lifetime of the session.
+	// A reconnect is bounded by its triggering call only during setup.
+	session, cancel := context.WithCancel(c.lifetime)
+	stop := context.AfterFunc(ctx, cancel)
+	installed := false
+	defer func() {
+		stop()
+		if !installed {
+			cancel()
+			_ = mcpClient.Close()
+		}
+	}()
+	if err := mcpClient.Start(session); err != nil {
 		return fmt.Errorf("start MCP client %q: %w", c.name, err)
 	}
 
@@ -97,18 +111,25 @@ func (c *Client) connect(ctx context.Context) error {
 		return fmt.Errorf("initialize MCP session %q: %w", c.name, err)
 	}
 
+	if !stop() || ctx.Err() != nil {
+		return ctx.Err()
+	}
 	c.client = mcpClient
+	c.cancel = cancel
+	installed = true
 	return nil
 }
 
 func (c *Client) reconnect(ctx context.Context) error {
 	log.Warnf("[mcp] reconnecting to server %q", c.name)
-	if c.client != nil {
-		_ = c.client.Close()
-	}
+	previous, cancel := c.client, c.cancel
 	if err := c.connect(ctx); err != nil {
 		return fmt.Errorf("reconnect to MCP server %q: %w", c.name, err)
 	}
+	// Replace the transport only after a successful handshake. The HTTP
+	// transport's session DELETE uses its own timeout, outside the call.
+	cancel()
+	go func() { _ = previous.Close() }()
 	log.Infof("[mcp] reconnected to server %q", c.name)
 	return nil
 }
@@ -125,12 +146,29 @@ func isSessionError(err error) bool {
 		strings.Contains(msg, "EOF")
 }
 
+func (c *Client) acquire(ctx context.Context) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case c.busy <- struct{}{}:
+		if err := ctx.Err(); err != nil {
+			c.release()
+			return err
+		}
+		return nil
+	}
+}
+
+func (c *Client) release() { <-c.busy }
+
 func (c *Client) listTools(ctx context.Context) ([]llm.Tool, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	if err := c.acquire(ctx); err != nil {
+		return nil, err
+	}
+	defer c.release()
 
 	tools, err := c.doListTools(ctx)
-	if err != nil && isSessionError(err) {
+	if err != nil && ctx.Err() == nil && isSessionError(err) {
 		if reconnErr := c.reconnect(ctx); reconnErr != nil {
 			return nil, fmt.Errorf("list tools from MCP server %q: %w (reconnect also failed: %v)", c.name, err, reconnErr)
 		}
@@ -154,11 +192,13 @@ func (c *Client) doListTools(ctx context.Context) ([]llm.Tool, error) {
 }
 
 func (c *Client) callTool(ctx context.Context, name string, args map[string]any) (*llm.ToolResult, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	if err := c.acquire(ctx); err != nil {
+		return nil, err
+	}
+	defer c.release()
 
 	result, err := c.doCallTool(ctx, name, args)
-	if err != nil && isSessionError(err) {
+	if err != nil && ctx.Err() == nil && isSessionError(err) {
 		if reconnErr := c.reconnect(ctx); reconnErr != nil {
 			return nil, fmt.Errorf("call MCP tool %q on server %q: %w (reconnect also failed: %v)", name, c.name, err, reconnErr)
 		}
@@ -185,6 +225,7 @@ func (c *Client) doCallTool(ctx context.Context, name string, args map[string]an
 }
 
 func (c *Client) close() error {
+	c.cancel()
 	return c.client.Close()
 }
 
@@ -295,7 +336,9 @@ func convertTool(t mcp.Tool) llm.Tool {
 		}
 	}
 
+	a := t.Annotations
 	return llm.Tool{
+		ReadOnly:    a.ReadOnlyHint != nil && *a.ReadOnlyHint && (a.DestructiveHint == nil || !*a.DestructiveHint),
 		Name:        t.Name,
 		Description: t.Description,
 		Parameters:  params,
@@ -331,6 +374,14 @@ func extractResult(result *mcp.CallToolResult) (*llm.ToolResult, error) {
 			}
 			tr.Images = append(tr.Images, decoded)
 		}
+	}
+	// Prefer the machine-readable payload over its alternate text rendering.
+	if result.StructuredContent != nil {
+		data, err := json.Marshal(result.StructuredContent)
+		if err != nil {
+			return nil, fmt.Errorf("encode structured MCP result: %w", err)
+		}
+		tr.Content = string(data)
 	}
 	return tr, nil
 }

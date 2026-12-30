@@ -1,0 +1,117 @@
+{
+  "name": "scoped-series-recovery",
+  "as_of": "2023-11-14T22:13:21Z",
+  "alert": {
+    "status": "firing",
+    "commonLabels": {
+      "alertname": "Capacity",
+      "tenant": "blue"
+    },
+    "alerts": [
+      {
+        "status": "firing",
+        "labels": {
+          "tenant": "blue"
+        }
+      }
+    ]
+  },
+  "scenario": "generic",
+  "system": "Investigate using tools.",
+  "prompt": "Check max(capacity{tenant=\"{name}\"}) and max(used{tenant=\"{name}\"}), using the alert tenant. Report both and summarize only used as a percent of capacity with two decimals.",
+  "timeout": "30s",
+  "tools": [
+    {
+      "Name": "monitor__query_prometheus",
+      "Description": "Instant PromQL query",
+      "Parameters": {
+        "type": "object",
+        "properties": {
+          "expr": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "expr"
+        ]
+      }
+    }
+  ],
+  "calls": [
+    {
+      "tool": "monitor__query_prometheus",
+      "arguments": {
+        "expr": "max(capacity{tenant=\"blue\"})"
+      },
+      "content": "{\"data\":[{\"metric\":{},\"value\":[1700000000,\"40\"]}]}"
+    },
+    {
+      "tool": "monitor__query_prometheus",
+      "arguments": {
+        "expr": "max(used{tenant=\"blue\"})"
+      },
+      "content": "{\"data\":[{\"metric\":{},\"value\":[1700000000,\"12\"]}]}"
+    }
+  ],
+  "turns": [
+    {
+      "FinishReason": "stop",
+      "Content": "{\"findings\":[{\"id\":\"guess\",\"value_ref\":\"s1#/0/value\"}]}"
+    },
+    {
+      "FinishReason": "tool_call",
+      "ToolCalls": [
+        {
+          "ID": "1",
+          "Name": "monitor__query_prometheus",
+          "Arguments": "{\"expr\":\"max(capacity{tenant=\\\"blue\\\"})\"}"
+        },
+        {
+          "ID": "2",
+          "Name": "monitor__query_prometheus",
+          "Arguments": "{\"expr\":\"min(last_over_time(other_remaining[7d]))\"}"
+        }
+      ]
+    },
+    {
+      "FinishReason": "tool_call",
+      "ToolCalls": [
+        {
+          "ID": "4",
+          "Name": "submit_report",
+          "Arguments": "{\"findings\":[{\"id\":\"cap\",\"value_ref\":\"s1#/0/value\",\"subject_ref\":\"s1#/0/value\"}],\"summary_ids\":[\"cap\"]}"
+        }
+      ]
+    },
+    {
+      "FinishReason": "tool_call",
+      "ToolCalls": [
+        {
+          "ID": "3",
+          "Name": "monitor__query_prometheus",
+          "Arguments": "{\"expr\":\"max(used{tenant=\\\"blue\\\"})\"}"
+        }
+      ]
+    },
+    {
+      "FinishReason": "tool_call",
+      "ToolCalls": [
+        {
+          "ID": "5",
+          "Name": "submit_report",
+          "Arguments": "{\"findings\":[{\"id\":\"cap\",\"value_ref\":\"s1#/data/0/value/1\"},{\"id\":\"used\",\"value_ref\":\"s2#/data/0/value/1\"},{\"id\":\"ratio\",\"op\":\"percent\",\"left_id\":\"used\",\"right_id\":\"cap\",\"places\":2}],\"summary_ids\":[\"ratio\"]}"
+        }
+      ]
+    }
+  ],
+  "expect": {
+    "outcome": "ok",
+    "diagnosis": "observations_only",
+    "findings": [
+      "/data/0 · value=40 @ 1700000000",
+      "/data/0 · value=12 @ 1700000000",
+      "percent(/data/0 · value=12 @ 1700000000, /data/0 · value=40 @ 1700000000) = 30.00%"
+    ],
+    "summary": "Capacity — percent(/data/0 · value=12 @ 1700000000, /data/0 · value=40 @ 1700000000) = 30.00%"
+  }
+}

@@ -19,13 +19,17 @@ import (
 	"github.com/tsisar/alert-agent/internal/notify"
 	"github.com/tsisar/alert-agent/internal/notify/slack"
 	"github.com/tsisar/alert-agent/internal/notify/telegram"
+	"github.com/tsisar/alert-agent/internal/replay"
 	"github.com/tsisar/alert-agent/internal/scenario"
 	"github.com/tsisar/alert-agent/internal/server"
 	"github.com/tsisar/alert-agent/internal/storage"
+	"github.com/tsisar/alert-agent/internal/telemetry"
 	"github.com/tsisar/alert-agent/internal/web"
 	"github.com/tsisar/alert-agent/internal/webhook"
 	"github.com/tsisar/extended-log-go/log"
 )
+
+var recordReplay string
 
 var serveCmd = &cobra.Command{
 	Use:   "serve",
@@ -75,19 +79,39 @@ var serveCmd = &cobra.Command{
 		warnStaleToolFilters(scenarioRepo, mcpMgr)
 
 		// Create LLM provider
-		var provider llm.Provider
-		switch strings.ToLower(cfg.LLM.Provider) {
-		case "anthropic", "claude":
-			provider = anthropic.New(cfg.LLM.APIKey, cfg.LLM.BaseURL, cfg.LLM.Model, cfg.LLM.ReasoningEffort)
-		case "openai", "":
-			provider = openai.New(cfg.LLM.APIKey, cfg.LLM.BaseURL, cfg.LLM.Model, cfg.LLM.ReasoningEffort)
-		default:
-			return fmt.Errorf("unsupported llm provider %q (want \"openai\" or \"anthropic\")", cfg.LLM.Provider)
+		provider, err := newProvider(cfg.LLM.Model, false)
+		if err != nil {
+			return err
 		}
 		log.Infof("LLM provider initialized: provider=%s model=%s", cfg.LLM.Provider, cfg.LLM.Model)
 
 		// Create agent
-		ag := agent.New(provider, mcpMgr, cfg.LLM, promptRepo)
+		ag := agent.New(provider, mcpMgr, cfg.LLM, promptRepo).WithLimits(cfg.Investigation)
+
+		if recordReplay != "" {
+			r, err := replay.NewRecorder(recordReplay)
+			if err != nil {
+				log.Warnf("Replay recording disabled: %v", err)
+			} else {
+				ag = ag.WithRecorder(r)
+				log.Warn("Private replay capture enabled for the next investigation only")
+			}
+		}
+		if cfg.Tracing.Enabled {
+			tp, err := telemetry.NewProvider(ctx)
+			if err != nil {
+				return err
+			}
+			defer func() {
+				flush, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				if err := tp.Shutdown(flush); err != nil {
+					log.Warnf("trace shutdown: %v", err)
+				}
+			}()
+			ag = ag.WithTracing(tp, cfg.Tracing.CaptureContent)
+			log.Infof("OTLP tracing enabled: capture_content=%t", cfg.Tracing.CaptureContent)
+		}
 
 		// Create alert deduplicator and queue
 		cooldown, err := time.ParseDuration(cfg.AlertCooldown)
@@ -169,6 +193,7 @@ var serveCmd = &cobra.Command{
 }
 
 func init() {
+	serveCmd.Flags().StringVar(&recordReplay, "record-replay", "", "Write the next private investigation to a new file (includes tool data and model drafts)")
 	rootCmd.AddCommand(serveCmd)
 }
 
@@ -187,12 +212,28 @@ func warnStaleToolFilters(scenarios storage.ScenarioRepository, mgr *mcp.Manager
 		return
 	}
 
-	known := mgr.ToolNames()
 	for _, sc := range list {
-		for _, tool := range sc.Tools {
-			if _, ok := known[tool]; !ok {
-				log.Warnf("scenario %q references unknown tool %q — update the tools filter", sc.Name, tool)
-			}
+		for _, tool := range agent.NewFilteredExecutor(mgr, sc.Tools).Unresolved() {
+			log.Warnf("scenario %q references unknown or ambiguous tool %q — update the tools filter", sc.Name, tool)
 		}
+	}
+}
+
+func newProvider(name string, quiet bool) (llm.Provider, error) {
+	switch strings.ToLower(cfg.LLM.Provider) {
+	case "anthropic", "claude":
+		p := anthropic.New(cfg.LLM.APIKey, cfg.LLM.BaseURL, name, cfg.LLM.ReasoningEffort)
+		if quiet {
+			p = p.Quiet()
+		}
+		return p, nil
+	case "openai", "":
+		p := openai.New(cfg.LLM.APIKey, cfg.LLM.BaseURL, name, cfg.LLM.ReasoningEffort)
+		if quiet {
+			p = p.Quiet()
+		}
+		return p, nil
+	default:
+		return nil, fmt.Errorf("unsupported llm provider %q (want openai or anthropic)", cfg.LLM.Provider)
 	}
 }

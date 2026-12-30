@@ -95,12 +95,8 @@ func TestFilteredExecutor_CallToolBlocked(t *testing.T) {
 	fe := NewFilteredExecutor(&mockExecutor{tools: testTools}, []string{"query_prometheus"})
 
 	result, err := fe.CallTool(context.Background(), "get_annotations", json.RawMessage(`{}`))
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	want := `tool "get_annotations" is not available in this scenario`
-	if result.Content != want {
-		t.Fatalf("expected %q, got %q", want, result.Content)
+	if err == nil || result != nil {
+		t.Fatalf("blocked tool returned %v, %v", result, err)
 	}
 }
 
@@ -113,5 +109,29 @@ func TestFilteredExecutor_CallToolNoFilter(t *testing.T) {
 	}
 	if result.Content != "called:get_annotations" {
 		t.Fatalf("expected 'called:get_annotations', got %q", result.Content)
+	}
+}
+
+func TestFilteredExecutorResolvesLegacyNames(t *testing.T) {
+	base := &mockExecutor{tools: []llm.Tool{{Name: "one__read"}, {Name: "two__read"}, {Name: "two__list"}}}
+	for _, tc := range []struct{ name, want string }{
+		{"list", "two__list"}, {"one__read", "one__read"}, {"read", ""}, {"missing", ""}, {"missing__list", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := NewFilteredExecutor(base, []string{tc.name})
+			if tc.want == "" {
+				if len(f.Tools()) != 0 || len(f.Unresolved()) != 1 {
+					t.Fatal("unresolved filter must deny all")
+				}
+			} else if len(f.Tools()) != 1 || f.Tools()[0].Name != tc.want || len(f.Unresolved()) > 0 {
+				t.Fatalf("resolved %v", f.Tools())
+			}
+			for _, name := range []string{"one__read", "two__read", "two__list", "read", "list", "missing"} {
+				_, err := f.CallTool(context.Background(), name, nil)
+				if (err == nil) != (tc.want == name) {
+					t.Errorf("call %q: %v", name, err)
+				}
+			}
+		})
 	}
 }

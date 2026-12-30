@@ -15,6 +15,7 @@ type Provider struct {
 	client          *openai.Client
 	model           string
 	reasoningEffort string
+	quiet           bool
 }
 
 func New(apiKey, baseURL, model, reasoningEffort string) *Provider {
@@ -38,6 +39,9 @@ func New(apiKey, baseURL, model, reasoningEffort string) *Provider {
 	}
 }
 
+// Quiet prevents wire payloads from appearing in evaluation logs.
+func (p Provider) Quiet() *Provider { p.quiet = true; return &p }
+
 func (p *Provider) ChatCompletion(ctx context.Context, req *llm.ChatRequest) (*llm.ChatResponse, error) {
 	model := req.Model
 	if model == "" {
@@ -56,6 +60,9 @@ func (p *Provider) ChatCompletion(ctx context.Context, req *llm.ChatRequest) (*l
 
 	if len(req.Tools) > 0 {
 		params.Tools = convertTools(req.Tools)
+		if req.RequireTool {
+			params.ToolChoice.OfAuto = openai.String("required")
+		}
 	}
 
 	if req.MaxTokens > 0 {
@@ -69,8 +76,10 @@ func (p *Provider) ChatCompletion(ctx context.Context, req *llm.ChatRequest) (*l
 	}
 
 	// Trace: log full request
-	if reqJSON, err := json.Marshal(params); err == nil {
-		log.Tracef("[openai] request: %s", string(reqJSON))
+	if !p.quiet {
+		if reqJSON, err := json.Marshal(params); err == nil {
+			log.Tracef("[openai] request: %s", string(reqJSON))
+		}
 	}
 
 	completion, err := p.client.Chat.Completions.New(ctx, params)
@@ -85,9 +94,10 @@ func (p *Provider) ChatCompletion(ctx context.Context, req *llm.ChatRequest) (*l
 	choice := completion.Choices[0]
 
 	resp := &llm.ChatResponse{
-		Content:      choice.Message.Content,
-		FinishReason: mapFinishReason(choice.FinishReason),
-		PromptTokens: int(completion.Usage.PromptTokens),
+		Content:          choice.Message.Content,
+		FinishReason:     mapFinishReason(choice.FinishReason),
+		PromptTokens:     int(completion.Usage.PromptTokens),
+		CompletionTokens: int(completion.Usage.CompletionTokens),
 	}
 
 	for _, tc := range choice.Message.ToolCalls {
@@ -99,8 +109,10 @@ func (p *Provider) ChatCompletion(ctx context.Context, req *llm.ChatRequest) (*l
 	}
 
 	// Trace: log full response
-	if respJSON, err := json.Marshal(completion); err == nil {
-		log.Tracef("[openai] response: %s", string(respJSON))
+	if !p.quiet {
+		if respJSON, err := json.Marshal(completion); err == nil {
+			log.Tracef("[openai] response: %s", string(respJSON))
+		}
 	}
 
 	return resp, nil
@@ -177,6 +189,6 @@ func mapFinishReason(reason string) llm.FinishReason {
 	case "tool_calls":
 		return llm.FinishReasonToolCall
 	default:
-		return llm.FinishReasonStop
+		return llm.FinishReason(reason)
 	}
 }

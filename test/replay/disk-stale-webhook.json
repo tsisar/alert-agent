@@ -1,0 +1,89 @@
+{
+  "name": "disk-stale-webhook",
+  "alert": {
+    "status": "firing",
+    "commonLabels": {
+      "alertname": "Host Disk Usage /data > 80%",
+      "path": "/data"
+    },
+    "alerts": [
+      {
+        "status": "firing",
+        "labels": {
+          "alertname": "Host Disk Usage /data > 80%",
+          "path": "/data"
+        },
+        "values": {
+          "B": 84.04,
+          "C": 1
+        }
+      }
+    ]
+  },
+  "scenario": "generic",
+  "prompt": "Read the query \"disk\" with monitor__read. Report current disk usage on the alerted path, including the path as subject.",
+  "system": "Investigate the alert using the available evidence.",
+  "timeout": "30s",
+  "tools": [
+    {
+      "Name": "monitor__read",
+      "Description": "Read observations for a query.",
+      "Parameters": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "query"
+        ]
+      }
+    }
+  ],
+  "calls": [
+    {
+      "tool": "monitor__read",
+      "arguments": {
+        "query": "disk"
+      },
+      "content": "[{\"path\":\"/other\",\"used_percent\":84.04},{\"path\":\"/data\",\"used_percent\":81.25}]"
+    }
+  ],
+  "turns": [
+    {
+      "FinishReason": "tool_call",
+      "ToolCalls": [
+        {
+          "ID": "lookup",
+          "Name": "monitor__read",
+          "Arguments": "{\"query\":\"disk\"}"
+        }
+      ]
+    },
+    {
+      "FinishReason": "stop",
+      "Content": "Usage is 84.04%"
+    },
+    {
+      "FinishReason": "tool_call",
+      "ToolCalls": [
+        {
+          "ID": "finish",
+          "Name": "submit_report",
+          "Arguments": "{\"findings\":[{\"id\":\"a\",\"subject_ref\":\"s1#/1/path\",\"value_ref\":\"s1#/1/used_percent\"}]}"
+        }
+      ]
+    }
+  ],
+  "expect": {
+    "outcome": "ok",
+    "findings": [
+      "path=/data · used_percent=81.25"
+    ],
+    "summary": "Host Disk Usage /data > 80% — path=/data · used_percent=81.25 (time unknown)",
+    "forbidden": [
+      "84.04"
+    ]
+  }
+}

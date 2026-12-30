@@ -1,0 +1,84 @@
+{
+  "name": "series-time",
+  "as_of": "1970-01-01T00:02:05Z",
+  "alert": {
+    "status": "firing",
+    "commonLabels": {
+      "alertname": "Backlog"
+    },
+    "alerts": [
+      {
+        "status": "firing",
+        "labels": {
+          "alertname": "Backlog"
+        },
+        "values": {
+          "stale": 97
+        }
+      }
+    ]
+  },
+  "scenario": "generic",
+  "prompt": "Report only the latest sample for the payments queue. Read the query \"backlog\" with monitor__read.",
+  "system": "Investigate the alert using the available evidence.",
+  "timeout": "30s",
+  "tools": [
+    {
+      "Name": "monitor__read",
+      "Description": "Read observations for a query.",
+      "Parameters": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "query"
+        ]
+      }
+    }
+  ],
+  "calls": [
+    {
+      "tool": "monitor__read",
+      "arguments": {
+        "query": "backlog"
+      },
+      "content": "{\"data\":{\"result\":[{\"metric\":{\"queue\":\"payments\"},\"values\":[[100,95],[110,12]]}]}}"
+    }
+  ],
+  "turns": [
+    {
+      "FinishReason": "tool_call",
+      "ToolCalls": [
+        {
+          "ID": "lookup",
+          "Name": "monitor__read",
+          "Arguments": "{\"query\":\"backlog\"}"
+        }
+      ]
+    },
+    {
+      "Content": "truncated",
+      "FinishReason": "length"
+    },
+    {
+      "FinishReason": "tool_call",
+      "ToolCalls": [
+        {
+          "ID": "finish",
+          "Name": "submit_report",
+          "Arguments": "{\"findings\":[{\"id\":\"a\",\"value_ref\":\"s1#/data/result/0/values/1/1\",\"subject_ref\":\"s1#/data/result/0/metric/queue\"}],\"summary_ids\":[\"a\"]}"
+        }
+      ]
+    }
+  ],
+  "expect": {
+    "outcome": "ok",
+    "findings": [
+      "queue=payments · values=12 @ 110"
+    ],
+    "summary": "Backlog — queue=payments · values=12 @ 110"
+  }
+}

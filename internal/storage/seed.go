@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"crypto/sha256"
 	_ "embed"
 	"fmt"
 
@@ -40,7 +41,7 @@ type seedPromptsFile struct {
 }
 
 // Seed populates the database with default scenarios and prompts
-// if the tables are empty. It is idempotent.
+// on first use and upgrades the original unmodified summary prompt.
 func Seed(db *gorm.DB) error {
 	if err := seedScenarios(db); err != nil {
 		return fmt.Errorf("seed scenarios: %w", err)
@@ -94,15 +95,11 @@ func seedScenarios(db *gorm.DB) error {
 	return nil
 }
 
-func seedPrompts(db *gorm.DB) error {
-	var count int64
-	if err := db.Model(&Prompt{}).Count(&count).Error; err != nil {
-		return err
-	}
-	if count > 0 {
-		return nil
-	}
+// Exact hashes of stock summaries containing example measurements.
+const legacyEmojiSummaryHash = "7ab34238ce742250929a248b3f956a226c081a23ffc4b446ab2b65450a5037ee"
+const originalSummaryHash = "2748a7dde58e8f177dcbf7f4c5817910d69bda53c4026189e7816c962b9b1fed"
 
+func seedPrompts(db *gorm.DB) error {
 	var file seedPromptsFile
 	if err := yaml.Unmarshal(seedPromptsYAML, &file); err != nil {
 		return fmt.Errorf("parse seed prompts: %w", err)
@@ -115,8 +112,16 @@ func seedPrompts(db *gorm.DB) error {
 		{Key: "paused", Value: file.Paused},
 	}
 	for _, p := range prompts {
-		if err := db.Create(&p).Error; err != nil {
-			return fmt.Errorf("create prompt %q: %w", p.Key, err)
+		var stored Prompt
+		if err := db.Where(Prompt{Key: p.Key}).Attrs(p).FirstOrCreate(&stored).Error; err != nil {
+			return fmt.Errorf("seed prompt %q: %w", p.Key, err)
+		}
+		hash := fmt.Sprintf("%x", sha256.Sum256([]byte(stored.Value)))
+		if stored.Key == "summary" && (hash == originalSummaryHash || hash == legacyEmojiSummaryHash) {
+			// Compare again on write in case an operator just edited it.
+			if err := db.Model(&stored).Where("value = ?", stored.Value).Update("value", p.Value).Error; err != nil {
+				return err
+			}
 		}
 	}
 	return nil

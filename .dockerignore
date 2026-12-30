@@ -1,0 +1,2 @@
+# Local recordings may contain alerts, MCP outputs and drafts.
+**/*.private.replay.json

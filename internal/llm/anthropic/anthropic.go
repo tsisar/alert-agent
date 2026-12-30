@@ -20,6 +20,7 @@ const defaultModel = string(anthropic.ModelClaudeOpus4_8)
 const fallbackMaxTokens = 16000
 
 type Provider struct {
+	quiet           bool
 	client          *anthropic.Client
 	model           string
 	reasoningEffort string
@@ -48,6 +49,9 @@ func New(apiKey, baseURL, model, reasoningEffort string) *Provider {
 		reasoningEffort: reasoningEffort,
 	}
 }
+
+// Quiet suppresses wire logs when replaying recordings.
+func (p Provider) Quiet() *Provider { p.quiet = true; return &p }
 
 func (p *Provider) ChatCompletion(ctx context.Context, req *llm.ChatRequest) (*llm.ChatResponse, error) {
 	model := req.Model
@@ -81,6 +85,11 @@ func (p *Provider) ChatCompletion(ctx context.Context, req *llm.ChatRequest) (*l
 	}
 	if len(req.Tools) > 0 {
 		params.Tools = convertTools(req.Tools)
+		// Adaptive thinking requires automatic tool selection. The agent
+		// independently refuses answers without tool evidence in either mode.
+		if req.RequireTool && p.reasoningEffort == "" {
+			params.ToolChoice.OfAny = &anthropic.ToolChoiceAnyParam{}
+		}
 		// Cache the conversation prefix so each loop iteration re-reads the
 		// prior turns instead of reprocessing them at full price.
 		cacheLastMessage(params.Messages)
@@ -94,8 +103,8 @@ func (p *Provider) ChatCompletion(ctx context.Context, req *llm.ChatRequest) (*l
 		}
 	}
 
-	if reqJSON, err := json.Marshal(params); err == nil {
-		log.Tracef("[anthropic] request: %s", string(reqJSON))
+	if !p.quiet {
+		log.Debugf("[anthropic] request: model=%s messages=%d tools=%d", model, len(params.Messages), len(params.Tools))
 	}
 
 	// Stream and accumulate: large max_tokens values risk HTTP timeouts on a
@@ -112,8 +121,9 @@ func (p *Provider) ChatCompletion(ctx context.Context, req *llm.ChatRequest) (*l
 	}
 
 	resp := &llm.ChatResponse{
-		FinishReason: mapStopReason(message.StopReason),
-		PromptTokens: int(message.Usage.InputTokens),
+		FinishReason:     mapStopReason(message.StopReason),
+		PromptTokens:     int(message.Usage.InputTokens + message.Usage.CacheCreationInputTokens + message.Usage.CacheReadInputTokens),
+		CompletionTokens: int(message.Usage.OutputTokens),
 	}
 
 	for _, block := range message.Content {
@@ -139,8 +149,8 @@ func (p *Provider) ChatCompletion(ctx context.Context, req *llm.ChatRequest) (*l
 		}
 	}
 
-	if respJSON, err := json.Marshal(message); err == nil {
-		log.Tracef("[anthropic] response: %s", string(respJSON))
+	if !p.quiet {
+		log.Debugf("[anthropic] response: stop=%s input_tokens=%d output_tokens=%d", resp.FinishReason, resp.PromptTokens, resp.CompletionTokens)
 	}
 
 	return resp, nil
@@ -254,6 +264,9 @@ func toStringSlice(v any) []string {
 }
 
 func mapStopReason(r anthropic.StopReason) llm.FinishReason {
+	if r == anthropic.StopReasonMaxTokens || r == "model_context_window_exceeded" {
+		return llm.FinishReasonLength
+	}
 	if r == anthropic.StopReasonToolUse {
 		return llm.FinishReasonToolCall
 	}

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"strings"
 
+	"github.com/tsisar/alert-agent/internal/jsoncheck"
 	"github.com/tsisar/alert-agent/internal/llm"
 	"github.com/tsisar/extended-log-go/log"
 )
@@ -24,6 +25,7 @@ const (
 // or metric queries whose results may change during the investigation.
 type imageExecutor struct {
 	ToolExecutor
+	quiet  bool
 	note   string
 	panels map[string]string
 	seen   map[[sha256.Size]byte]struct{}
@@ -42,16 +44,21 @@ func newImageExecutor(executor ToolExecutor, sendImages bool) *imageExecutor {
 	}
 }
 
-// CallTool leaves cancellation to the wrapped executor and the agent loop: a
-// call already under way when the investigation times out may still return an
-// image, and the timeout report keeps it.
 func (e *imageExecutor) CallTool(ctx context.Context, name string, args json.RawMessage) (*llm.ToolResult, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	key := panelCallKey(name, args)
 	if content, ok := e.panels[key]; key != "" && ok {
-		log.Debugf("[agent] reused successful panel capture: tool=%s", name)
-		return &llm.ToolResult{Content: content}, nil
+		if !e.quiet {
+			log.Debugf("[agent] reused successful panel capture: tool=%s", name)
+		}
+		return &llm.ToolResult{Content: content, ImageCapture: true}, nil
 	}
 	result, err := e.ToolExecutor.CallTool(ctx, name, args)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	if err != nil || result == nil {
 		return result, err
 	}
@@ -66,13 +73,16 @@ func (e *imageExecutor) CallTool(ctx context.Context, name string, args json.Raw
 		hasImage = true
 		hash := sha256.Sum256(img)
 		if _, exists := e.seen[hash]; exists {
-			log.Debugf("[agent] skipped duplicate image: tool=%s sha256=%x", name, hash)
+			if !e.quiet {
+				log.Debugf("[agent] skipped duplicate image: tool=%s sha256=%x", name, hash)
+			}
 			continue
 		}
 		e.seen[hash] = struct{}{}
 		filtered.Images = append(filtered.Images, img)
 	}
 	if hasImage {
+		filtered.ImageCapture = true
 		filtered.Content += e.note
 		if key != "" {
 			e.panels[key] = filtered.Content
@@ -82,10 +92,18 @@ func (e *imageExecutor) CallTool(ctx context.Context, name string, args json.Raw
 }
 
 func panelCallKey(name string, args json.RawMessage) string {
-	if name != "get_panel_image" && !strings.HasSuffix(name, "__get_panel_image") {
+	if name != "get_panel_image" && !strings.HasSuffix(name, "__get_panel_image") && !strings.HasSuffix(name, "__grafana_get_panel_image") {
 		return ""
 	}
-	if !json.Valid(args) {
+	return CallKey(name, args)
+}
+
+// CallKey normalizes an MCP argument object without rounding large numbers.
+func CallKey(name string, args json.RawMessage) string {
+	if len(args) == 0 {
+		args = json.RawMessage("{}")
+	}
+	if !jsoncheck.Unique(args, false) {
 		return ""
 	}
 	var value map[string]any

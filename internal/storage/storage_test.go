@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/glebarez/sqlite"
@@ -367,5 +368,63 @@ func TestSeed_Idempotent(t *testing.T) {
 
 	if count1 != count2 {
 		t.Fatalf("seed not idempotent: %d -> %d", count1, count2)
+	}
+}
+
+func TestSeedUpgradesOnlyOriginalSummary(t *testing.T) {
+	const original = `Summarize the following alert investigation report in exactly 1-2 sentences.
+
+Format: <OK/WARNING/CRITICAL> <alert name> at <value>. <root cause>.
+
+Rules:
+- Maximum 280 characters total
+- Start with exactly one of: OK / WARNING / CRITICAL
+- Do NOT comment on the report quality
+- Do NOT use phrases like "here is", "the report shows", "based on"
+- Output ONLY the summary line, nothing else
+
+Example output:
+WARNING /data disk usage at 84% (3 TB free). Media bucket (8.85 TB) is primary consumer.
+
+Report to summarize:
+`
+	const emojiOriginal = `Summarize the following alert investigation report in exactly 1-2 sentences.
+
+Format: <🟢 OK / 🟡 WARNING / 🔴 CRITICAL> <alert name> at <value>. <root cause>.
+
+Rules:
+- Maximum 280 characters total
+- Start with exactly one of: 🟢 OK / 🟡 WARNING / 🔴 CRITICAL
+- Do NOT comment on the report quality
+- Do NOT use phrases like "here is", "the report shows", "based on"
+- Output ONLY the summary line, nothing else
+
+Example output:
+🟡 WARNING /data disk usage at 84% (3 TB free). Media bucket (8.85 TB) is primary consumer.
+
+Report to summarize:
+`
+	for _, text := range []string{original, original + "custom", emojiOriginal, emojiOriginal + "custom"} {
+		db := testDB(t)
+		if err := db.Create(&Prompt{Key: "summary", Value: text}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := Seed(db); err != nil {
+			t.Fatal(err)
+		}
+		got, err := NewPromptRepository(db).GetAll()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.System == "" || got.Paused == "" || got.Resolved == "" {
+			t.Fatal("missing defaults")
+		}
+		if text == original || text == emojiOriginal {
+			if got.Summary == "" || strings.Contains(got.Summary, "8.85 TB") {
+				t.Fatal("original example remains")
+			}
+		} else if got.Summary != text {
+			t.Fatal("operator changes lost")
+		}
 	}
 }

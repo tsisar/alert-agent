@@ -3,20 +3,42 @@ package config
 import (
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/joho/godotenv"
 	"github.com/spf13/viper"
 )
 
+type TracingConfig struct {
+	Enabled        bool `mapstructure:"enabled"`
+	CaptureContent bool `mapstructure:"capture_content"`
+}
+
+type InvestigationConfig struct {
+	MaxSampleAge       time.Duration `mapstructure:"max_sample_age"`
+	ReviewEnabled      bool          `mapstructure:"review_enabled"`
+	MaxTokens          int           `mapstructure:"max_tokens"`
+	MaxToolResultBytes int           `mapstructure:"max_tool_result_bytes"`
+	MaxToolCalls       int           `mapstructure:"max_tool_calls"`
+	MaxUnchangedCalls  int           `mapstructure:"max_unchanged_calls"`
+	ToolTimeout        time.Duration `mapstructure:"tool_timeout"`
+}
+
+func DefaultInvestigation() InvestigationConfig {
+	return InvestigationConfig{MaxSampleAge: 5 * time.Minute, ReviewEnabled: true, MaxTokens: 150000, MaxToolCalls: 40, MaxToolResultBytes: 12 << 10, MaxUnchangedCalls: 2, ToolTimeout: 30 * time.Second}
+}
+
 type Config struct {
-	HTTP          HTTPConfig     `mapstructure:"http"`
-	LLM           LLMConfig      `mapstructure:"llm"`
-	MCP           MCPConfig      `mapstructure:"mcp"`
-	Database      DatabaseConfig `mapstructure:"database"`
-	Telegram      TelegramConfig `mapstructure:"telegram"`
-	Slack         SlackConfig    `mapstructure:"slack"`
-	Redis         RedisConfig    `mapstructure:"redis"`
-	AlertCooldown string         `mapstructure:"alert_cooldown"`
+	Investigation InvestigationConfig `mapstructure:"investigation"`
+	Tracing       TracingConfig       `mapstructure:"tracing"`
+	HTTP          HTTPConfig          `mapstructure:"http"`
+	LLM           LLMConfig           `mapstructure:"llm"`
+	MCP           MCPConfig           `mapstructure:"mcp"`
+	Database      DatabaseConfig      `mapstructure:"database"`
+	Telegram      TelegramConfig      `mapstructure:"telegram"`
+	Slack         SlackConfig         `mapstructure:"slack"`
+	Redis         RedisConfig         `mapstructure:"redis"`
+	AlertCooldown string              `mapstructure:"alert_cooldown"`
 }
 
 type HTTPConfig struct {
@@ -24,9 +46,9 @@ type HTTPConfig struct {
 }
 
 type LLMConfig struct {
-	Provider       string `mapstructure:"provider"`
-	APIKey         string `mapstructure:"api_key"`
-	BaseURL        string `mapstructure:"base_url"`
+	Provider        string `mapstructure:"provider"`
+	APIKey          string `mapstructure:"api_key"`
+	BaseURL         string `mapstructure:"base_url"`
 	Model           string `mapstructure:"model"`
 	MaxTokens       int    `mapstructure:"max_tokens"`
 	SummaryMaxToks  int    `mapstructure:"summary_max_tokens"`
@@ -63,6 +85,16 @@ func Load(path string) (Config, error) {
 
 	v := viper.New()
 
+	limits := DefaultInvestigation()
+	v.SetDefault("investigation.max_sample_age", limits.MaxSampleAge)
+	v.SetDefault("investigation.review_enabled", limits.ReviewEnabled)
+	v.SetDefault("investigation.max_tokens", limits.MaxTokens)
+	v.SetDefault("investigation.max_tool_result_bytes", limits.MaxToolResultBytes)
+	v.SetDefault("investigation.max_tool_calls", limits.MaxToolCalls)
+	v.SetDefault("investigation.max_unchanged_calls", limits.MaxUnchangedCalls)
+	v.SetDefault("investigation.tool_timeout", limits.ToolTimeout)
+	v.SetDefault("tracing.enabled", false)
+	v.SetDefault("tracing.capture_content", false)
 	v.SetDefault("http.addr", ":8080")
 	v.SetDefault("llm.provider", "openai")
 	// Empty model lets each provider apply its own default
@@ -94,6 +126,8 @@ func Load(path string) (Config, error) {
 	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
 	v.AutomaticEnv()
 
+	_ = v.BindEnv("tracing.enabled", "ALERT_AGENT_TRACING_ENABLED")
+	_ = v.BindEnv("tracing.capture_content", "ALERT_AGENT_TRACE_CONTENT")
 	_ = v.BindEnv("http.addr", "HTTP_ADDR")
 	_ = v.BindEnv("llm.provider", "LLM_PROVIDER")
 	_ = v.BindEnv("llm.api_key", "LLM_API_KEY", "OPENAI_API_KEY")
@@ -122,5 +156,20 @@ func Load(path string) (Config, error) {
 		return Config{}, err
 	}
 
+	l := cfg.Investigation
+	if l.MaxToolResultBytes < 2048 || l.MaxToolResultBytes > 8<<20 {
+		return Config{}, errors.New("investigation.max_tool_result_bytes must be between 2048 and 8388608")
+	}
+	if l.MaxSampleAge <= 0 || l.MaxTokens <= 0 || l.MaxToolCalls <= 0 || l.MaxUnchangedCalls < 2 || l.ToolTimeout <= 0 {
+		return Config{}, errors.New("investigation limits must be positive and max_unchanged_calls must be at least 2")
+	}
+	if cfg.LLM.Model == "" {
+		switch strings.ToLower(cfg.LLM.Provider) {
+		case "anthropic", "claude":
+			cfg.LLM.Model = "claude-opus-4-8"
+		case "openai", "":
+			cfg.LLM.Model = "gpt-4o"
+		}
+	}
 	return cfg, nil
 }

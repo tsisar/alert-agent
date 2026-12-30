@@ -1,0 +1,105 @@
+{
+  "name": "review-alternative",
+  "as_of": "1970-01-01T00:02:05Z",
+  "alert": {
+    "status": "firing",
+    "commonLabels": {
+      "alertname": "Backlog"
+    },
+    "alerts": [
+      {
+        "status": "firing",
+        "labels": {
+          "alertname": "Backlog"
+        }
+      }
+    ]
+  },
+  "scenario": "generic",
+  "prompt": "Read depth with monitor__read. Investigate a possible consumer slowdown and check throughput if needed.",
+  "system": "Investigate the alert using the available evidence.",
+  "timeout": "30s",
+  "tools": [
+    {
+      "Name": "monitor__read",
+      "Description": "Read observations for a query.",
+      "Parameters": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "query"
+        ]
+      },
+      "ReadOnly": true
+    }
+  ],
+  "calls": [
+    {
+      "tool": "monitor__read",
+      "arguments": {
+        "query": "depth"
+      },
+      "content": "{\"queue\":\"export\",\"depth\":11,\"timestamp\":123}"
+    },
+    {
+      "tool": "monitor__read",
+      "arguments": {
+        "query": "throughput"
+      },
+      "content": "{\"queue\":\"export\",\"processed\":24,\"incoming\":12,\"timestamp\":123}"
+    }
+  ],
+  "turns": [
+    {
+      "FinishReason": "tool_call",
+      "ToolCalls": [
+        {
+          "ID": "call-1",
+          "Name": "monitor__read",
+          "Arguments": "{\"query\":\"depth\"}"
+        }
+      ]
+    },
+    {
+      "FinishReason": "tool_call",
+      "ToolCalls": [
+        {
+          "ID": "call-2",
+          "Name": "submit_report",
+          "Arguments": "{\"findings\":[{\"id\":\"a\",\"value_ref\":\"s1#/depth\",\"subject_ref\":\"s1#/queue\"}],\"hypotheses\":[{\"text\":\"Consumer slowdown\",\"finding_ids\":[\"a\"]}]}"
+        }
+      ]
+    },
+    {
+      "FinishReason": "tool_call",
+      "ToolCalls": [
+        {
+          "ID": "call-3",
+          "Name": "monitor__read",
+          "Arguments": "{\"query\":\"throughput\"}"
+        }
+      ]
+    },
+    {
+      "FinishReason": "stop",
+      "Content": "{\"findings\":[{\"id\":\"a\",\"value_ref\":\"s1#/depth\",\"subject_ref\":\"s1#/queue\"},{\"id\":\"b\",\"value_ref\":\"s2#/processed\",\"subject_ref\":\"s2#/queue\"},{\"id\":\"c\",\"value_ref\":\"s2#/incoming\",\"subject_ref\":\"s2#/queue\"}],\"hypotheses\":[{\"text\":\"Consumer slowdown\",\"finding_ids\":[\"a\"],\"counter_ids\":[\"b\",\"c\"]}]}"
+    }
+  ],
+  "expect": {
+    "outcome": "ok",
+    "diagnosis": "conflicting",
+    "findings": [
+      "queue=export · depth=11 @ 123",
+      "queue=export · processed=24 @ 123",
+      "queue=export · incoming=12 @ 123"
+    ],
+    "summary": "Backlog — conflicting evidence.",
+    "forbidden": [
+      "Reported by the source"
+    ]
+  }
+}
