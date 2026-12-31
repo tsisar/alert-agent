@@ -315,7 +315,20 @@ func (m *Manager) CallTool(ctx context.Context, name string, arguments json.RawM
 	}
 
 	_, originalName := parseToolName(name)
+	normalizePanelArguments(originalName, args)
 	return c.callTool(ctx, originalName, args)
+}
+
+// Grafana accepts a dashboard UID or a repository preview. Some models fill
+// the unused optional object with an empty string, which fails schema validation.
+// Preserve any explicit preview so conflicting targets still fail closed.
+func normalizePanelArguments(tool string, args map[string]any) {
+	if tool != "get_panel_image" && tool != "grafana_get_panel_image" {
+		return
+	}
+	if uid, _ := args["dashboardUid"].(string); uid != "" && (args["provisioningPreview"] == "" || args["provisioningPreview"] == nil) {
+		delete(args, "provisioningPreview")
+	}
 }
 
 func (m *Manager) Close() {

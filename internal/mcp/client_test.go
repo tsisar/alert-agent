@@ -571,3 +571,23 @@ func TestToolReadOnlyHint(t *testing.T) {
 		}
 	}
 }
+
+func TestNormalizePanelArguments(t *testing.T) {
+	for _, tc := range []struct {
+		tool, uid string
+		preview   any
+		keep      bool
+	}{
+		{"get_panel_image", "a", "", false},
+		{"grafana_get_panel_image", "a", nil, false},
+		{"get_panel_image", "a", map[string]any{"repo": "r", "path": "p"}, true},
+		{"get_panel_image", "", "", true},
+		{"unrelated", "a", "", true},
+	} {
+		args := map[string]any{"dashboardUid": tc.uid, "panelId": 9, "provisioningPreview": tc.preview}
+		normalizePanelArguments(tc.tool, args)
+		if _, ok := args["provisioningPreview"]; ok != tc.keep || args["dashboardUid"] != tc.uid || args["panelId"] != 9 {
+			t.Fatalf("unexpected arguments for %v: %v", tc, args)
+		}
+	}
+}

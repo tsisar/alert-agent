@@ -119,13 +119,13 @@ func (a Agent) Run(ctx context.Context, payload *model.WebhookPayload, sc *scena
 		now:    a.now,
 		window: sampleWindow{asOf: a.now().UTC(), started: latestStart(payload), maxAge: a.limits.MaxSampleAge},
 	}
-	var collectionRetry, reportRetry bool
+	var collectionRetry, reportRetry, measurementFallback bool
 	defer func() {
 		budget.trace(span)
 		corrected := collectionRetry || reportRetry
 		span.SetAttributes(
 			attribute.Int("alert_agent.observations", len(facts.sources)),
-			attribute.Bool("alert_agent.correction_success", corrected && result != nil && len(facts.sources) > 0),
+			attribute.Bool("alert_agent.correction_success", corrected && !measurementFallback && result != nil && len(facts.sources) > 0),
 			attribute.Int("alert_agent.numeric_matches", facts.count),
 			attribute.Bool("alert_agent.collection_retry", collectionRetry),
 			attribute.Bool("alert_agent.report_retry", reportRetry),
@@ -169,6 +169,7 @@ func (a Agent) Run(ctx context.Context, payload *model.WebhookPayload, sc *scena
 	}
 
 	userContent += facts.scope.instructions()
+	userContent += "\nFor exact example calls, use only the specified arguments. The application renders Markdown. Finish with submit_report using the exact evidence pointers, even when the scenario includes a report template."
 	a.message(span, "gen_ai.input.messages", "user", userContent)
 	if !a.quiet {
 		log.Debugf("[agent] user message length: %d chars", len(userContent))
@@ -277,21 +278,34 @@ func (a Agent) Run(ctx context.Context, payload *model.WebhookPayload, sc *scena
 				if len(facts.sources) == 0 {
 					retry = &collectionRetry
 				}
-				if *retry || final {
+				if !*retry && !final {
+					*retry = true
+					if !a.quiet {
+						log.Warnf("[agent] rejecting final answer: %v", reportErr)
+					}
+					// Do not feed a rejected draft and its invented values back to the model.
+					messages = append(messages, llm.Message{Role: llm.RoleUser, Content: correctionMessage(reportErr)})
+					continue
+				}
+
+				// Never salvage claims from a rejected draft. A single scoped
+				// measurement series can independently support an observation.
+				accepted = facts.seriesReport(payload, budget.calls, name)
+				if accepted == nil {
 					return nil, fmt.Errorf("final answer (iteration %d): %w", i+1, reportErr)
 				}
-				*retry = true
+				measurementFallback = true
+				span.SetAttributes(attribute.Bool("alert_agent.measurement_fallback", true))
 				if !a.quiet {
-					log.Warnf("[agent] rejecting final answer: %v", reportErr)
+					log.Warnf("[agent] rejected final draft (%s), reporting verified measurements only", outcome(reportErr))
 				}
-				// Do not feed a rejected draft and its invented values back to the model.
-				messages = append(messages, llm.Message{Role: llm.RoleUser, Content: correctionMessage(reportErr)})
-				continue
 			}
 			accepted.Images = images
 			plan := reviewPlan{budget: budget, facts: &facts, tools: tools, prior: req, draft: draft, name: name}
 			initial := accepted
-			accepted = a.review(ctx, plan, accepted)
+			if !measurementFallback {
+				accepted = a.review(ctx, plan, accepted)
+			}
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}

@@ -1,0 +1,112 @@
+{
+  "name": "influx-verified-observations",
+  "as_of": "2026-12-30T19:52:00Z",
+  "alert": {
+    "status": "firing",
+    "commonLabels": {
+      "alertname": "Disk"
+    },
+    "alerts": [
+      {
+        "status": "firing",
+        "labels": {
+          "alertname": "Disk",
+          "host": "alpha"
+        }
+      }
+    ]
+  },
+  "scenario": "generic",
+  "prompt": "Report the latest reading for host alpha. Read the disk measurement.",
+  "system": "Investigate the alert using the available evidence.",
+  "timeout": "30s",
+  "tools": [
+    {
+      "Name": "influxdb__query_measurement",
+      "Description": "Read measurements",
+      "Parameters": {
+        "type": "object",
+        "properties": {
+          "bucket": {
+            "type": "string"
+          },
+          "measurement": {
+            "type": "string"
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "tags": {
+            "type": "object"
+          },
+          "aggregate": {
+            "type": "string"
+          },
+          "every": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  ],
+  "calls": [
+    {
+      "tool": "influxdb__query_measurement",
+      "arguments": {
+        "measurement": "disk",
+        "bucket": "metrics",
+        "fields": [
+          "used_percent"
+        ],
+        "tags": {
+          "host": "alpha"
+        },
+        "aggregate": "last",
+        "every": "1m"
+      },
+      "content": "{\"flux\": \"from(bucket: \\\"metrics\\\") |> range(start:-15m)\", \"tables\": [{\"result\": \"_result\", \"columns\": [\"_time\", \"_value\", \"_field\", \"host\", \"_measurement\"], \"rows\": [[\"2026-12-30T19:50:00Z\", 78, \"used_percent\", \"alpha\", \"disk\"], [\"2026-12-30T19:51:00Z\", 89.5, \"used_percent\", \"alpha\", \"disk\"]]}], \"rowCount\": 2, \"truncated\": false}"
+    }
+  ],
+  "turns": [
+    {
+      "FinishReason": "tool_call",
+      "ToolCalls": [
+        {
+          "ID": "lookup",
+          "Name": "influxdb__query_measurement",
+          "Arguments": "{\"measurement\": \"disk\", \"bucket\": \"metrics\", \"fields\": [\"used_percent\"], \"tags\": {\"host\": \"alpha\"}, \"aggregate\": \"last\", \"every\": \"1m\"}"
+        }
+      ]
+    },
+    {
+      "FinishReason": "stop",
+      "Content": "Disk full at 99.9%. Unverified cause."
+    },
+    {
+      "FinishReason": "tool_call",
+      "ToolCalls": [
+        {
+          "ID": "finish",
+          "Name": "submit_report",
+          "Arguments": "{\"findings\": [{\"id\": \"now\", \"value_ref\": \"89.5\"}], \"root_cause_id\": \"now\"}"
+        }
+      ]
+    }
+  ],
+  "expect": {
+    "outcome": "ok",
+    "findings": [
+      "host=alpha · used_percent=78 @ 2026-12-30T19:50:00Z",
+      "host=alpha · used_percent=89.5 @ 2026-12-30T19:51:00Z"
+    ],
+    "summary": "Disk — host=alpha · used_percent=89.5 @ 2026-12-30T19:51:00Z",
+    "diagnosis": "observations_only",
+    "forbidden": [
+      "99.9%",
+      "Unverified cause"
+    ]
+  }
+}
