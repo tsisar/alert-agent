@@ -90,7 +90,7 @@ func TestWebhookWithheldReport(t *testing.T) {
 	if j.payload == nil {
 		t.Fatal("job missing")
 	}
-	if err := h.investigate(j.payload, j.scenario); err != nil {
+	if err := h.investigate(j); err != nil {
 		t.Fatal(err)
 	}
 	if p.calls != 3 || len(n.messages) != 1 || strings.Contains(n.messages[0], "97") || !strings.Contains(n.messages[0], "unverified") || n.attachments != 0 {
@@ -98,7 +98,7 @@ func TestWebhookWithheldReport(t *testing.T) {
 	}
 
 	j.scenario.Timeout.Duration = 0
-	if err := h.investigate(j.payload, j.scenario); err != nil {
+	if err := h.investigate(j); err != nil {
 		t.Fatal(err)
 	}
 	if p.calls != 3 || len(n.messages) != 2 || !strings.Contains(n.messages[1], "timed out") {
@@ -128,7 +128,7 @@ func TestWebhookReportReferences(t *testing.T) {
 		h, q, p, n := verificationHandler(t)
 		p.draft = `{"findings":[{"id":"a","value_ref":"` + tc.ref + `"}]}`
 		postAlerts(t, h, "g", alertJSON("firing", "a"))
-		if err := h.investigate(q.queued.payload, q.queued.scenario); err != nil {
+		if err := h.investigate(q.queued); err != nil {
 			t.Fatal(err)
 		}
 		if p.calls != tc.calls || len(n.messages) != 1 || !strings.Contains(n.messages[0], tc.message) || n.attachments != tc.attachments {
@@ -137,5 +137,23 @@ func TestWebhookReportReferences(t *testing.T) {
 		if tc.attachments > 0 && (!strings.Contains(n.document, tc.message) || !strings.Contains(n.document, "inventory__count s1#/count")) {
 			t.Fatalf("missing observation in %q", n.document)
 		}
+	}
+}
+
+func TestLocalCooldownOwnership(t *testing.T) {
+	h, q, _, _ := verificationHandler(t)
+	postAlerts(t, h, "g", alertJSON("firing", "a"), alertJSON("firing", "b"))
+	old := q.queued
+	postAlerts(t, h, "g", alertJSON("resolved", "a"))
+	postAlerts(t, h, "g", alertJSON("firing", "a"))
+	if err := h.investigate(old); err != nil {
+		t.Fatal(err)
+	}
+	d := h.dedup.(*Deduplicator)
+	if left := time.Until(d.seen[dedupKey("g|a")].until); left < 59*time.Minute {
+		t.Fatalf("new reservation shortened: %s", left)
+	}
+	if left := time.Until(d.seen[dedupKey("g|b")].until); left > 5*time.Minute || left < 4*time.Minute {
+		t.Fatalf("failed cooldown: %s", left)
 	}
 }

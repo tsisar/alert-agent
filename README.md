@@ -128,7 +128,9 @@ POST /webhook
 1. **Grafana fires an alert** and sends a webhook payload to `/webhook`.
 2. **Handler matches** the alert to a scenario by `commonLabels` (first match wins, ordered by `order_index`).
 3. **Resolved/paused alerts** get a short LLM-generated notification (one LLM call, no investigation).
-4. **Firing alerts** pass through deduplication — if the same `groupKey` was processed within the cooldown period (default `48h`), the alert is suppressed.
+4. **Firing alerts** are deduplicated per alert within each group (default cooldown 48h).
+   After an incomplete investigation or exhausted retries, the remaining cooldown is capped at five minutes.
+   A later firing webhook can then start another investigation. Resolution clears the reservation immediately.
 5. **Accepted alerts are queued** and processed sequentially by a single worker to prevent interleaved messages.
 6. **The agent investigates** — an LLM executes a tool-use loop: queries Prometheus, reads logs, captures dashboard screenshots, following the scenario's instructions.
 7. **A report is delivered** to Telegram and/or Slack: summary message + full `.md` report + PNG screenshots.

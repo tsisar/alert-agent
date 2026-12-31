@@ -2,6 +2,7 @@ package webhook
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -107,7 +108,8 @@ func (h *Handler) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 
 	// Deduplicate each firing alert separately within the cooldown period, so a
 	// new alert joining an already-reported group is still investigated.
-	fresh := h.freshAlerts(&payload)
+	owner := rand.Text()
+	fresh := h.freshAlerts(&payload, owner)
 	if len(fresh) == 0 {
 		log.Infof("alert suppressed (cooldown): groupKey=%s", payload.GroupKey)
 		w.Header().Set(contentType, "application/json")
@@ -124,7 +126,7 @@ func (h *Handler) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 	payload.Alerts = fresh
 
 	if h.queue != nil {
-		h.queue.Enqueue(job{payload: &payload, scenario: sc})
+		h.queue.Enqueue(job{payload: &payload, scenario: sc, owner: owner})
 	}
 
 	w.Header().Set(contentType, "application/json")
@@ -133,13 +135,13 @@ func (h *Handler) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 }
 
 // freshAlerts returns the firing alerts not seen within the cooldown period.
-func (h *Handler) freshAlerts(payload *model.WebhookPayload) []model.Alert {
+func (h *Handler) freshAlerts(payload *model.WebhookPayload, owner string) []model.Alert {
 	var fresh []model.Alert
 	for _, a := range payload.Alerts {
 		if a.Status == "resolved" {
 			continue
 		}
-		if h.dedup.ShouldProcess(alertDedupKey(payload.GroupKey, a)) {
+		if h.dedup.Reserve(alertDedupKey(payload.GroupKey, a), owner) {
 			fresh = append(fresh, a)
 		}
 	}
@@ -220,7 +222,18 @@ func (h *Handler) notifyStatus(payload *model.WebhookPayload, sc *scenario.Scena
 	return nil
 }
 
-func (h *Handler) investigate(payload *model.WebhookPayload, sc *scenario.Scenario) error {
+func (h *Handler) shortenCooldown(j job) {
+	// Legacy stream jobs and status notifications own no reservation.
+	if j.owner == "" || j.prompt != "" {
+		return
+	}
+	for _, a := range j.payload.Alerts {
+		h.dedup.Shorten(alertDedupKey(j.payload.GroupKey, a), j.owner)
+	}
+}
+
+func (h *Handler) investigate(j job) error {
+	payload, sc := j.payload, j.scenario
 	if h.agent == nil {
 		return fmt.Errorf("agent not initialized")
 	}
@@ -259,6 +272,7 @@ func (h *Handler) investigate(payload *model.WebhookPayload, sc *scenario.Scenar
 				}
 			}
 		}
+		h.shortenCooldown(j)
 		return nil
 	}
 

@@ -10,6 +10,7 @@ import (
 
 // job represents a single unit of work to be processed by the queue worker.
 type job struct {
+	owner    string // unique dedup reservation for this batch
 	payload  *model.WebhookPayload
 	scenario *scenario.Scenario
 	prompt   string // non-empty for status notifications (resolved/paused)
@@ -59,9 +60,10 @@ func (q *Queue) worker(h *Handler) {
 		if j.prompt != "" {
 			err = h.notifyStatus(j.payload, j.scenario, j.prompt)
 		} else {
-			err = h.investigate(j.payload, j.scenario)
+			err = h.investigate(j)
 		}
 		if err != nil {
+			h.shortenCooldown(j)
 			log.Errorf("[queue] job failed: groupKey=%s err=%v", j.payload.GroupKey, err)
 		}
 	}

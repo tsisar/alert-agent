@@ -38,15 +38,18 @@ type observation struct {
 	receivedAt time.Time
 	content    string
 	// Only leaves admitted by collect are addressable by a report.
-	visible map[selection]bool // nil when the entire result was shown
-	leaves  map[string]leaf
-	paths   []string // Stable paging order, including numeric array order.
+	truncated bool               // upstream omitted rows
+	visible   map[selection]bool // nil when the entire result was shown
+	leaves    map[string]leaf
+	paths     []string // Stable paging order, including numeric array order.
 }
 
 type leaf struct {
 	value     string
 	isString  bool
-	arraySize int // Nonzero only for direct array elements.
+	arraySize int    // Nonzero only for direct array elements.
+	column    string // resolved column of a tabular cell
+	timestamp string // sample time from that same row
 }
 
 type origin struct {
@@ -129,6 +132,12 @@ func (o origin) child(token string) origin {
 	return o
 }
 
+func failedResult(v map[string]any) bool {
+	failure := v["error"]
+	return v["isError"] == true || v["success"] == false || v["status"] == "error" ||
+		(failure != nil && failure != "" && failure != false)
+}
+
 // Walk JSON values, never keys. For common result envelopes, inspect the
 // payload rather than status codes, request metadata, or pagination counts.
 func (e *evidence) collect(ref origin, data any, arraySize int) bool {
@@ -141,16 +150,19 @@ func (e *evidence) collect(ref origin, data any, arraySize int) bool {
 	}
 	switch v := data.(type) {
 	case map[string]any:
-		if v["isError"] == true || v["success"] == false || v["status"] == "error" {
-			return false
-		}
-		if failure := v["error"]; failure != nil && failure != "" && failure != false {
+		if failedResult(v) {
 			return false
 		}
 		for _, key := range []string{"result", "results", "data", "items"} {
 			if payload, ok := v[key]; ok {
 				return e.collect(ref.child(key), payload, 0)
 			}
+		}
+		if tables, ok := v["tables"].([]any); ok && isTableResult(v, tables) {
+			if v["truncated"] == true {
+				ref.source.truncated = true
+			}
+			return e.collectTables(ref.child("tables"), tables)
 		}
 		found := false
 		for _, key := range slices.Sorted(maps.Keys(v)) {

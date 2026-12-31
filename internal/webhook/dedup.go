@@ -15,9 +15,18 @@ func dedupKey(key string) string {
 	return hex.EncodeToString(h[:])
 }
 
+// Limit repeat failure notices while allowing the next webhook to retry.
+const failedCooldown = 5 * time.Minute
+
+type reservation struct {
+	owner string
+	until time.Time
+}
+
 // DedupStore is the interface for alert deduplication.
 type DedupStore interface {
-	ShouldProcess(key string) bool
+	Reserve(key, owner string) bool
+	Shorten(key, owner string)
 	Clear(key string)
 }
 
@@ -27,31 +36,40 @@ type DedupStore interface {
 // next firing of the same alert triggers a new investigation.
 type Deduplicator struct {
 	mu       sync.Mutex
-	seen     map[string]time.Time
+	seen     map[string]reservation
 	cooldown time.Duration
 }
 
 func NewDeduplicator(cooldown time.Duration) *Deduplicator {
 	return &Deduplicator{
-		seen:     make(map[string]time.Time),
+		seen:     make(map[string]reservation),
 		cooldown: cooldown,
 	}
 }
 
-// ShouldProcess returns true if the alert should be investigated.
-// It records the current time for the given key.
-func (d *Deduplicator) ShouldProcess(key string) bool {
+// Reserve claims the alert for one queued investigation.
+func (d *Deduplicator) Reserve(key, owner string) bool {
 	key = dedupKey(key)
 	d.mu.Lock()
 	defer d.mu.Unlock()
-
-	if last, ok := d.seen[key]; ok {
-		if time.Since(last) < d.cooldown {
-			return false
-		}
+	now := time.Now()
+	if now.Before(d.seen[key].until) {
+		return false
 	}
-	d.seen[key] = time.Now()
+	d.seen[key] = reservation{owner: owner, until: now.Add(d.cooldown)}
 	return true
+}
+
+// Shorten must not affect a new firing after a resolution or expiry.
+func (d *Deduplicator) Shorten(key, owner string) {
+	key = dedupKey(key)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	entry := d.seen[key]
+	if until := time.Now().Add(failedCooldown); entry.owner == owner && until.Before(entry.until) {
+		entry.until = until
+		d.seen[key] = entry
+	}
 }
 
 // Clear removes the key from the map, allowing the next

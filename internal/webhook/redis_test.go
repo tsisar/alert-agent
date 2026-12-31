@@ -302,21 +302,21 @@ func TestWarnLegacyQueue(t *testing.T) {
 	WarnLegacyQueue(ctx, rdb)
 }
 
-func TestRedisDedup_ShouldProcess(t *testing.T) {
+func TestRedisDedup_Reserve(t *testing.T) {
 	s := startMiniredis(t)
 	rdb := redisClient(t, s)
 
 	dedup := NewRedisDedup(rdb, 1*time.Hour)
 
-	if !dedup.ShouldProcess("key-1") {
+	if !dedup.Reserve("key-1", "owner") {
 		t.Fatal("first call should return true")
 	}
-	if dedup.ShouldProcess("key-1") {
+	if dedup.Reserve("key-1", "owner") {
 		t.Fatal("second call should return false (within cooldown)")
 	}
 
 	dedup.Clear("key-1")
-	if !dedup.ShouldProcess("key-1") {
+	if !dedup.Reserve("key-1", "owner") {
 		t.Fatal("after clear, should return true again")
 	}
 }
@@ -430,4 +430,76 @@ func TestConsumerName(t *testing.T) {
 		t.Fatalf("consumer name too short: %q", name)
 	}
 	_ = fmt.Sprintf("consumer: %s", name)
+}
+
+func TestRedisInvestigationCooldown(t *testing.T) {
+	for _, tc := range []struct {
+		name, ref string
+		want      time.Duration
+	}{
+		{"verified", "s1#/count", 72 * time.Hour},
+		{"withheld", "s1#/missing", 5 * time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := startMiniredis(t)
+			client := redisClient(t, s)
+			defer func() { _ = client.Close() }()
+			ctx := t.Context()
+			if err := ensureGroup(ctx, client); err != nil {
+				t.Fatal(err)
+			}
+			h, _, p, _ := verificationHandler(t)
+			p.draft = `{"findings":[{"id":"a","value_ref":"` + tc.ref + `"}]}`
+			h.dedup = NewRedisDedup(client, 72*time.Hour)
+			q := &RedisQueue{client: client}
+			h.SetQueue(q)
+			fire := func() string { return postAlerts(t, h, "g", alertJSON("firing", "a")) }
+			if fire() != "accepted" || fire() != "suppressed" {
+				t.Fatal("expected one job while pending")
+			}
+			streams, err := client.XReadGroup(ctx, &redis.XReadGroupArgs{Group: redisGroup, Consumer: "test", Streams: []string{redisKeyStream, ">"}, Count: 1, Block: -1}).Result()
+			if err != nil {
+				t.Fatal(err)
+			}
+			q.processMessage(ctx, h, h.scenarios, streams[0].Messages[0], 1)
+			if got := s.TTL(redisKeyDedup + dedupKey("g|a")); got != tc.want {
+				t.Fatalf("ttl=%s want=%s", got, tc.want)
+			}
+			if pending, err := client.XPending(ctx, redisKeyStream, redisGroup).Result(); err != nil || pending.Count != 0 {
+				t.Fatalf("job still pending: %v %v", pending, err)
+			}
+			s.FastForward(tc.want - time.Second)
+			if fire() != "suppressed" {
+				t.Fatal("repeated too early")
+			}
+			s.FastForward(time.Second)
+			if fire() != "accepted" {
+				t.Fatal("missed next firing")
+			}
+		})
+	}
+}
+
+func TestRedisCooldownOwnership(t *testing.T) {
+	s := startMiniredis(t)
+	client := redisClient(t, s)
+	defer func() { _ = client.Close() }()
+	d := NewRedisDedup(client, time.Hour)
+	key := redisKeyDedup + dedupKey("a")
+	d.Reserve("a", "old")
+	d.Clear("a")
+	d.Shorten("a", "old")
+	if s.Exists(key) {
+		t.Fatal("recreated resolved reservation")
+	}
+	d.Reserve("a", "new")
+	d.Shorten("a", "old")
+	if s.TTL(key) != time.Hour {
+		t.Fatal("shortened a new firing")
+	}
+	s.FastForward(59 * time.Minute)
+	d.Shorten("a", "new")
+	if s.TTL(key) != time.Minute {
+		t.Fatal("extended a shorter reservation")
+	}
 }

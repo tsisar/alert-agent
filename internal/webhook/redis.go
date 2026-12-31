@@ -37,8 +37,8 @@ func NewRedisDedup(client *redis.Client, cooldown time.Duration) *RedisDedup {
 	return &RedisDedup{client: client, cooldown: cooldown}
 }
 
-func (d *RedisDedup) ShouldProcess(key string) bool {
-	ok, err := d.client.SetArgs(context.Background(), redisKeyDedup+dedupKey(key), "1", redis.SetArgs{
+func (d *RedisDedup) Reserve(key, owner string) bool {
+	ok, err := d.client.SetArgs(context.Background(), redisKeyDedup+dedupKey(key), owner, redis.SetArgs{
 		TTL:  d.cooldown,
 		Mode: "NX",
 	}).Result()
@@ -49,6 +49,25 @@ func (d *RedisDedup) ShouldProcess(key string) bool {
 	return ok == "OK"
 }
 
+// Compare the owner and cap the remaining lifetime atomically. A stale worker
+// must never shorten a later reservation or recreate a resolved alert.
+var shortenReservation = redis.NewScript(`
+if redis.call("GET", KEYS[1]) == ARGV[1] then
+	local ttl = redis.call("PTTL", KEYS[1])
+	if ttl == -1 or ttl > tonumber(ARGV[2]) then
+		return redis.call("PEXPIRE", KEYS[1], ARGV[2])
+	end
+end
+return 0
+`)
+
+func (d *RedisDedup) Shorten(key, owner string) {
+	keys := []string{redisKeyDedup + dedupKey(key)}
+	if err := shortenReservation.Run(context.Background(), d.client, keys, owner, failedCooldown.Milliseconds()).Err(); err != nil {
+		log.Errorf("[redis-dedup] shorten cooldown: %v", err)
+	}
+}
+
 func (d *RedisDedup) Clear(key string) {
 	if err := d.client.Del(context.Background(), redisKeyDedup+dedupKey(key)).Err(); err != nil {
 		log.Errorf("[redis-dedup] DEL error: %v", err)
@@ -57,6 +76,7 @@ func (d *RedisDedup) Clear(key string) {
 
 // redisJob is the serializable representation of a job for the Redis stream.
 type redisJob struct {
+	Owner        string                `json:"owner,omitempty"`
 	Payload      *model.WebhookPayload `json:"payload"`
 	ScenarioName string                `json:"scenario_name"`
 	Prompt       string                `json:"prompt,omitempty"`
@@ -106,6 +126,7 @@ func ensureGroup(ctx context.Context, client *redis.Client) error {
 
 func (q *RedisQueue) Enqueue(j job) {
 	rj := redisJob{
+		Owner:        j.owner,
 		Payload:      j.payload,
 		ScenarioName: j.scenario.Name,
 		Prompt:       j.prompt,
@@ -244,8 +265,9 @@ func (q *RedisQueue) processMessage(ctx context.Context, h *Handler, scenarios s
 		return
 	}
 
-	sc := scenarios.FindByName(rj.ScenarioName)
-	if sc == nil {
+	j := job{payload: rj.Payload, scenario: scenarios.FindByName(rj.ScenarioName), prompt: rj.Prompt, owner: rj.Owner}
+	if j.scenario == nil {
+		h.shortenCooldown(j)
 		log.Errorf("[stream] unknown scenario %q: id=%s", rj.ScenarioName, msg.ID)
 		q.ack(ctx, msg.ID)
 		return
@@ -256,9 +278,9 @@ func (q *RedisQueue) processMessage(ctx context.Context, h *Handler, scenarios s
 
 	var err error
 	if rj.Prompt != "" {
-		err = h.notifyStatus(rj.Payload, sc, rj.Prompt)
+		err = h.notifyStatus(rj.Payload, j.scenario, rj.Prompt)
 	} else {
-		err = h.investigate(rj.Payload, sc)
+		err = h.investigate(j)
 	}
 
 	if err == nil {
@@ -275,7 +297,8 @@ func (q *RedisQueue) processMessage(ctx context.Context, h *Handler, scenarios s
 			return
 		}
 		q.ack(ctx, msg.ID)
-		h.notifyFailure(rj.Payload, sc)
+		h.shortenCooldown(j)
+		h.notifyFailure(rj.Payload, j.scenario)
 	}
 	// Otherwise leave in PEL for XAUTOCLAIM to retry later.
 }

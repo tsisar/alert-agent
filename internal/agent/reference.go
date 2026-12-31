@@ -72,7 +72,10 @@ func (e *evidence) directFact(f finding) (fact, error) {
 		}
 		subject := subjectLeaf.value
 		owner, label := splitPath(sp)
-		if !ok || sid != id || !found || isCauseField(label) || subjectLeaf.arraySize != 0 || sp == path || len(sp) > 512 || len(subject) > 256 || !printable(sp+subject) ||
+		if subjectLeaf.column != "" {
+			label = subjectLeaf.column
+		}
+		if !ok || sid != id || !found || isCauseField(label) || (subjectLeaf.arraySize != 0 && subjectLeaf.column == "") || sp == path || len(sp) > 512 || len(subject) > 256 || !printable(sp+subject) ||
 			(owner != row && owner != row+"/metric" && owner != row+"/labels") {
 			return fact{}, fmt.Errorf("%w: subject_ref and value_ref must belong to the same record", ErrEvidenceMismatch)
 		}
@@ -123,6 +126,9 @@ func printable(s string) bool {
 
 func (src *observation) sample(path string) (row, field, timestamp, unit string) {
 	row, field = splitPath(path)
+	if cell := src.leaves[path]; cell.column != "" {
+		return row, cell.column, cell.timestamp, ""
+	}
 	// A time series point may be a [timestamp, value] tuple. Keep the
 	// sample time with the value and match labels only within this series.
 

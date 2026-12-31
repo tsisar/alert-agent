@@ -49,7 +49,7 @@ func (e *evidence) compareSamples(item *fact, src *observation, row string) {
 			continue
 		}
 		candidate, ok := other.leaves[ref.path]
-		if !ok {
+		if !ok || candidate.column != src.leaves[ref.path].column {
 			continue
 		}
 		r, _, raw, unit := other.sample(ref.path)
@@ -78,7 +78,7 @@ func (e *evidence) compareSamples(item *fact, src *observation, row string) {
 // two resources just because they occupied the same array index.
 func sameContext(a, b *observation, row, path string) bool {
 	for key, value := range a.leaves {
-		if key == path || key == row+"/timestamp" {
+		if key == path || key == row+"/timestamp" || value.column == "_time" || value.column == "timestamp" {
 			continue
 		}
 		idx := strings.LastIndexByte(key, '/')
@@ -86,7 +86,7 @@ func sameContext(a, b *observation, row, path string) bool {
 			continue
 		}
 		owner := key[:idx]
-		if (owner == row || owner == row+"/metric" || owner == row+"/labels") && b.leaves[key].value != value.value {
+		if (owner == row || owner == row+"/metric" || owner == row+"/labels") && (b.leaves[key].value != value.value || b.leaves[key].column != value.column) {
 			return false
 		}
 	}

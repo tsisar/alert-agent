@@ -105,6 +105,9 @@ func (v *evidenceView) page(limit int) string {
 	v.shown = []selection{}
 	var b strings.Builder
 	b.WriteString("Evidence " + q.Source + "\n")
+	if src.truncated {
+		b.WriteString("Source truncated. Narrow the query before drawing conclusions about totals or absence.\n")
+	}
 	const partial = "Partial view. Use read_evidence to search or page.\n"
 	header := b.Len()
 	const footer = 160
@@ -115,14 +118,16 @@ func (v *evidenceView) page(limit int) string {
 			continue
 		}
 		kind := ""
-		if strings.HasSuffix(path, "/1") && src.leaves[path].arraySize == 2 {
+		if col := src.leaves[path].column; col != "" {
+			kind = fmt.Sprintf(" (column %q)", col)
+		} else if strings.HasSuffix(path, "/1") && src.leaves[path].arraySize == 2 {
 			if _, field, ts, _ := src.sample(path); ts != "" && (field == "value" || field == "values") {
 				kind = " (sample value)"
 			}
 		}
 		value := src.leaves[path].value
 		multiline := strings.Contains(value, "\n")
-		pathMatch := strings.Contains(path, q.Contains)
+		pathMatch := strings.Contains(path, q.Contains) || strings.Contains(src.leaves[path].column, q.Contains)
 		line := 0
 		for raw := range strings.SplitSeq(value, "\n") {
 			line++
