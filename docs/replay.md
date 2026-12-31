@@ -57,7 +57,10 @@ only in model turns. Replay rebuilds each page from the source, so changing
 the byte limit can change which references are visible to a scripted model.
 
 New server recordings set `"briefing": true` to enable the optional English
-explanation. Include its recorded model turn when the agent requested one.
+explanation. Include all its model turns in order, including any rejected
+drafts. The score includes `briefing` and `briefing_attempts`. A recording
+from a previous prompt version may need a new answer if the current checks
+reject the recorded explanation.
 Older files omit the flag and keep their original summary format. Exact
 findings remain independent of display rounding.
 

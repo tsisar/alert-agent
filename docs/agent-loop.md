@@ -225,19 +225,29 @@ the first recent finding eligible for chat, then falls back to the first finding
 ## Incident briefing
 
 After validation and review, the server may ask the same model for an English
-summary, an assessment of impact and uncertainty, and a diagnostic question.
-The request includes only the alert title and up to twelve selected readings
-with local IDs. It has no tools or investigation history. The deadline is at
-most fifteen seconds, bounded by the remaining investigation budget and the
-age of recent samples.
+description of the reported symptom, a conditional risk and an open diagnostic
+question. The request contains the alert title, a multiple-resource indicator
+and up to twelve selected readings with local IDs, fields, values and freshness
+labels. The application supplies the resource identifiers and times in the
+rendered report. The model has no tools or investigation history.
+
+A malformed, incomplete or rejected explanation gets another attempt using
+the same readings and a fixed correction. The agent does not resend rejected
+text or repeat MCP queries. This stage has its own attempt counter capped by
+`investigation.max_report_attempts` (five by default). All attempts together
+have at most fifteen seconds, subject to the remaining token and turn limits,
+the investigation deadline and the age of recent samples.
 
 The application rejects malformed responses, unknown or repeated support IDs,
-digits and markup in prose. These checks cannot prove a qualitative inference.
+digits, markup and common unsupported claims in prose. It checks scope
+qualifiers against the title. These checks cannot prove a qualitative inference.
 Conflicts, stale evidence without recent samples and measurement recovery
 skip this request. A missing or rejected explanation leaves the validated
 observations available. It does not trigger another investigation.
 
-Chat lists at most six short readings. The attachment carries measurement
+Chat lists at most six short readings. When the subject is omitted or names
+a device or mount, the renderer can recover a visible resource label from the
+same record. The attachment retains the original device or mount, measurement
 times in UTC and any evidence gaps. Logs and internal JSON pointers stay out
 of ordinary notifications. The original-alert fallback is unchanged.
 

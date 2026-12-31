@@ -96,6 +96,8 @@ type Score struct {
 	CollectionRetry     bool            `json:"collection_retry"`
 	ReportRetry         bool            `json:"report_retry"`
 	ReportAttempts      int             `json:"report_attempts"`
+	Briefing            string          `json:"briefing,omitempty"`
+	BriefingAttempts    int             `json:"briefing_attempts,omitempty"`
 	MeasurementFallback bool            `json:"measurement_fallback"`
 	ToolCalls           int             `json:"tool_calls"`
 	Misses              int             `json:"misses"`
@@ -148,6 +150,10 @@ func (c collector) ExportSpans(_ context.Context, spans []sdktrace.ReadOnlySpan)
 				c.score.Freshness.Future = int(a.Value.AsInt64())
 			case "alert_agent.invalid_timestamps":
 				c.score.Freshness.Invalid = int(a.Value.AsInt64())
+			case "alert_agent.briefing":
+				c.score.Briefing = a.Value.AsString()
+			case "alert_agent.briefing_attempts":
+				c.score.BriefingAttempts = int(a.Value.AsInt64())
 			case "alert_agent.diagnosis":
 				c.score.Diagnosis = a.Value.AsString()
 			case "alert_agent.hypotheses":

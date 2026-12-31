@@ -233,10 +233,12 @@ func TestReplayBriefing(t *testing.T) {
 	c.Briefing = true
 	c.Expect = nil
 	note := c.Turns[1]
-	note.Content = `{"summary":"The data volume is above the alert threshold.","assessment":"The reading has no timestamp, so current usage is unknown.","next_check":"Does the latest sample still show high usage?","support":[1]}`
-	c.Turns = append(c.Turns, note)
+	note.Content = `{"summary":"Grafana flagged high disk usage on the data volume.","assessment":"If this persists, writes could fail.","next_check":"How does disk usage compare to the last healthy sample?","support":[1]}`
+	bad := note
+	bad.Content = strings.Replace(note.Content, "high disk usage", "90% disk usage", 1)
+	c.Turns = append(c.Turns, bad, note)
 	got := Run(t.Context(), c, testCfg, nil, true)
-	if got.Misses != 0 || got.Turns != len(c.Turns) || !strings.Contains(got.Summary, "data volume") || !strings.Contains(got.Report, "81.25%") || strings.Contains(got.Report, "s1#") || strings.Contains(got.Summary, "84.04") {
+	if got.Briefing != "accepted" || got.BriefingAttempts != 2 || got.Misses != 0 || got.Turns != len(c.Turns) || !strings.Contains(got.Summary, "data volume") || !strings.Contains(got.Report, "81.25%") || strings.Contains(got.Report, "s1#") || strings.Contains(got.Summary, "84.04") {
 		t.Fatalf("%+v", got)
 	}
 }

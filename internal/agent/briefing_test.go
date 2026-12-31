@@ -9,7 +9,7 @@ import (
 	"github.com/tsisar/alert-agent/internal/llm"
 )
 
-const groupNote = `{"summary":"Both servers are running low on storage.","assessment":"There is little headroom for new writes. This snapshot cannot show how fast storage is filling up.","next_check":"Which directories have grown the most recently?","support":[1,2]}`
+const groupNote = `{"summary":"Grafana flagged low disk space on both servers.","assessment":"If this persists, new writes could fail.","next_check":"Which directories have grown the most recently?","support":[1,2]}`
 const groupDraft = `{"findings":[{"id":"a","value_ref":"s1#/data/0/value/1","subject_ref":"s1#/data/0/metric/instance"},{"id":"b","value_ref":"s1#/data/1/value/1","subject_ref":"s1#/data/1/metric/instance"}],"summary_ids":["a","b"]}`
 
 func TestBriefingGroup(t *testing.T) {
@@ -21,14 +21,15 @@ func TestBriefingGroup(t *testing.T) {
 	payload.CommonLabels["alertname"] = "Storage usage high"
 	payload.Alerts[0].Labels["alertname"] = "Storage usage high"
 	for _, tc := range []struct {
-		name, note         string
-		wantNote, wantCall bool
-		age                time.Duration
+		name, note string
+		wantNote   bool
+		calls      int
+		age        time.Duration
 	}{
-		{"accepted", groupNote, true, true, 0},
-		{"bad prose", strings.Replace(groupNote, "low", "99%", 1), false, true, 0},
-		{"unavailable", "", false, true, 0},
-		{"stale", groupNote, false, false, time.Hour},
+		{"accepted", groupNote, true, 3, 0},
+		{"bad prose", strings.Replace(groupNote, "low", "99%", 1), false, 4, 0},
+		{"unavailable", "", false, 3, 0},
+		{"stale", groupNote, false, 2, time.Hour},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := &mockProvider{responses: []*llm.ChatResponse{call, answer(groupDraft)}}
@@ -41,12 +42,12 @@ func TestBriefingGroup(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if ex.calls != 1 || (len(p.requests) == 3) != tc.wantCall {
+			if ex.calls != 1 || len(p.requests) != tc.calls {
 				t.Fatalf("tool calls %d, model calls %d", ex.calls, len(p.requests))
 			}
-			if tc.wantCall {
+			if tc.calls > 2 {
 				req := p.requests[2]
-				if len(req.Tools) != 0 || len(req.Messages) != 1 || strings.Contains(req.Messages[0].Content, "unselected") || !strings.Contains(req.Messages[0].Content, "88.96%") {
+				if len(req.Tools) != 0 || len(req.Messages) != 1 || strings.Contains(req.Messages[0].Content, "node-a") || strings.Contains(req.Messages[0].Content, "unselected") || !strings.Contains(req.Messages[0].Content, "88.96%") {
 					t.Fatalf("unexpected briefing context %+v", req)
 				}
 			}
@@ -56,7 +57,7 @@ func TestBriefingGroup(t *testing.T) {
 						t.Errorf("found %q in %q", forbidden, out)
 					}
 				}
-				for _, prose := range []string{"Both servers", "little headroom", "Which directories"} {
+				for _, prose := range []string{"both servers", "new writes", "Which directories"} {
 					if strings.Contains(out, prose) != tc.wantNote {
 						t.Errorf("unexpected prose in %q", out)
 					}
@@ -156,5 +157,118 @@ func TestBriefingExcludesLogExcerpts(t *testing.T) {
 		if strings.Contains(text, "sensitive") || !strings.Contains(text, "The job failed") {
 			t.Error(text)
 		}
+	}
+}
+
+func TestBriefingRejectsUnsupportedClaims(t *testing.T) {
+	for _, claim := range []string{
+		"no data being reported", "missing timestamps", "a problem affecting service availability",
+		"a failure due to network issues", "eighty five percent use", "zero readings", "rising usage", "high disk capacity", "space exhaustion",
+	} {
+		text := strings.Replace(groupNote, "low disk space", claim, 1)
+		if _, ok := parseBriefing(text, map[int]bool{1: true, 2: true}); ok {
+			t.Errorf("accepted %s", claim)
+		}
+	}
+	if _, ok := parseBriefing(strings.Replace(groupNote, "If this persists, new writes could fail.", "Writes have already failed.", 1), map[int]bool{1: true, 2: true}); ok {
+		t.Fatal("accepted unsupported impact")
+	}
+	content := strings.ReplaceAll(strings.ReplaceAll(groupNote, ".", " . "), "?", " ? ")
+	if n, ok := parseBriefing(content, map[int]bool{1: true, 2: true}); !ok || strings.Contains(n.Summary, " .") || strings.Contains(n.NextCheck, " ?") {
+		t.Fatalf("normalization failed: %+v", n)
+	}
+}
+
+func TestBriefingRetriesWithinBudget(t *testing.T) {
+	invalid := answer(strings.Replace(groupNote, "[1,2]", "[1,99]", 1))
+	for _, tc := range []struct {
+		name      string
+		limit     int
+		responses []*llm.ChatResponse
+		want      string
+		attempts  int
+	}{
+		{"unverified role", 5, []*llm.ChatResponse{answer(strings.Replace(groupNote, "both servers", "the primary server", 1)), answer(groupNote)}, "accepted", 2},
+		{"correct invalid reference", 5, []*llm.ChatResponse{invalid, answer(groupNote)}, "accepted", 2},
+		{"incomplete", 5, []*llm.ChatResponse{{FinishReason: llm.FinishReasonLength}, answer(groupNote)}, "accepted", 2},
+		{"unexpected tool", 5, []*llm.ChatResponse{requestTool(), answer(groupNote)}, "accepted", 2},
+		{"configured cap", 2, []*llm.ChatResponse{invalid, invalid, answer(groupNote)}, "invalid", 2},
+		{"default cap", 5, []*llm.ChatResponse{invalid, invalid, invalid, invalid, invalid, answer(groupNote)}, "invalid", 5},
+		{"token budget", 5, []*llm.ChatResponse{{Content: "bad", FinishReason: llm.FinishReasonStop, PromptTokens: 200000}, answer(groupNote)}, "budget", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &mockProvider{responses: tc.responses}
+			ag := New(p, nil, testLLMConfig(), nil).WithBriefing()
+			b := newBudget(t.Context(), ag.limits)
+			b.limits.MaxReportAttempts = tc.limit
+			result := &Result{display: &presentation{title: "Disk usage", rows: []reading{
+				{subject: "worker-a", value: "82", field: "used_percent", selected: true},
+				{subject: "worker-b", value: "81", field: "used_percent", selected: true},
+			}}}
+			got := ag.present(t.Context(), b, testPayload(), result)
+			if got != tc.want || b.calls != 0 || b.briefingAttempts != tc.attempts || len(p.requests) != tc.attempts || b.turns != tc.attempts {
+				t.Fatalf("status %s requests %d attempts %d calls %d", got, len(p.requests), b.briefingAttempts, b.calls)
+			}
+			for _, r := range p.requests {
+				if len(r.Tools) > 0 || len(r.Messages) != 1 || strings.Contains(r.Messages[0].Content, "[1,99]") {
+					t.Errorf("unsafe retry %+v", r)
+				}
+			}
+			if strings.Contains(result.Summary, "Next check") != (tc.want == "accepted") || !strings.Contains(result.Summary, "82%") {
+				t.Error(result.Summary)
+			}
+		})
+	}
+}
+
+func TestBriefingResourceIdentity(t *testing.T) {
+	const data = `{"tables":[{"columns":["device","host","_field","_value"],"rows":[["disk-a","worker-a","used_percent",88.371],["disk-b","worker-b","used_percent",87.182]]}]}`
+	var e evidence
+	if e.record(llm.ToolCall{Name: "monitor__query"}, &llm.ToolResult{Content: data}) != "recorded" {
+		t.Fatal("missing evidence")
+	}
+	const draft = `{"findings":[{"id":"a","value_ref":"s1#/tables/0/rows/0/3","subject_ref":"s1#/tables/0/rows/0/0"},{"id":"b","value_ref":"s1#/tables/0/rows/1/3"}],"summary_ids":["a","b"]}`
+	r, err := e.validateReport(draft, 1, "Partition usage")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.display.render(testPayload(), r, analystNote{})
+	for _, v := range []string{"`worker-a` · used · **88.37%**", "`worker-b` · used · **87.18%**"} {
+		if !strings.Contains(r.Summary, v) {
+			t.Error(r.Summary)
+		}
+	}
+	if !strings.Contains(r.Report, "disk-a") || !strings.Contains(r.Findings[0], "device=disk-a") {
+		t.Error(r.Report)
+	}
+	src := e.sources[0]
+	src.visible = map[selection]bool{{path: "/tables/0/rows/0/3"}: true, {path: "/tables/0/rows/1/1"}: true}
+	item, err := e.directFact(finding{Value: "s1#/tables/0/rows/0/3"})
+	if err != nil || item.display.subject != "" {
+		t.Fatalf("exposed hidden or unrelated label %+v %v", item.display, err)
+	}
+}
+
+func TestBriefingPreservesExplicitSubject(t *testing.T) {
+	var e evidence
+	const data = `{"data":[{"metric":{"instance":"exporter","service":"checkout"},"value":[123,"12"]},{"metric":{"instance":"<@everyone>"},"value":[123,"13"]}]}`
+	e.record(llm.ToolCall{Name: "query_prometheus"}, &llm.ToolResult{Content: data})
+	for _, tc := range []struct{ value, subject, want string }{
+		{"s1#/data/0/value/1", "s1#/data/0/metric/service", "checkout"},
+		{"s1#/data/0/value/1", "", "exporter"},
+		{"s1#/data/1/value/1", "", ""},
+	} {
+		item, err := e.directFact(finding{Value: tc.value, Subject: tc.subject})
+		if err != nil || item.display.subject != tc.want {
+			t.Fatalf("got %+v %v", item.display, err)
+		}
+	}
+}
+
+func TestBriefingResourceScope(t *testing.T) {
+	if supportedScope("Storage usage", "Grafana flagged elevated usage on the main volume.") ||
+		supportedScope("Domain errors", "Grafana flagged the main service.") ||
+		!supportedScope("Secondary filesystem usage", "Grafana flagged the secondary filesystem.") {
+		t.Fatal("resource role did not match the alert")
 	}
 }

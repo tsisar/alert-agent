@@ -13,10 +13,10 @@ import (
 // Keep display fields separate from the exact replay findings. Never recover
 // a subject, unit or number by parsing a model-written sentence.
 type reading struct {
-	logLine                            bool
-	subject, field, value, unit, stamp string
-	age                                sampleAge
-	selected                           bool
+	logLine                                    bool
+	subject, detail, field, value, unit, stamp string
+	age                                        sampleAge
+	selected                                   bool
 }
 
 type presentation struct {
@@ -241,6 +241,9 @@ func (p *presentation) render(payload *model.WebhookPayload, res *Result, note a
 			fmt.Fprintf(&doc, "[%d] ", i+1)
 		}
 		doc.WriteString(r.line())
+		if r.detail != "" && !r.excerpt() && !strings.ContainsAny(r.detail, "{}<>\x60\\") && !strings.Contains(r.detail, "://") {
+			doc.WriteString(" · " + inline(r.detail))
+		}
 		if at, ok := sampleTime(r.stamp); ok {
 			doc.WriteString(" · " + at.Format("02 Jan 2006, 15:04:05 UTC"))
 		}

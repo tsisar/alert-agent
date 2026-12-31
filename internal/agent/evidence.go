@@ -46,11 +46,12 @@ type observation struct {
 }
 
 type leaf struct {
-	value     string
-	isString  bool
-	arraySize int    // Nonzero only for direct array elements.
-	column    string // resolved column of a tabular cell
-	timestamp string // sample time from that same row
+	value        string
+	isString     bool
+	arraySize    int    // Nonzero only for direct array elements.
+	column       string // resolved column of a tabular cell
+	resourcePath string // physical identity column from the same table row
+	timestamp    string // sample time from that same row
 }
 
 type origin struct {

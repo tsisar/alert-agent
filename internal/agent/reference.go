@@ -63,7 +63,7 @@ func (e *evidence) directFact(f finding) (fact, error) {
 	if len(unit) > 64 || len(timestamp) > 128 || !printable(unit+timestamp) {
 		return fact{}, ErrEvidenceMismatch
 	}
-	var prefix, subject string
+	var prefix, subject, subjectField string
 	if f.Subject != "" {
 		sid, sp, ok := strings.Cut(f.Subject, "#")
 		subjectLeaf, found := src.leaves[sp]
@@ -79,6 +79,7 @@ func (e *evidence) directFact(f finding) (fact, error) {
 			(owner != row && owner != row+"/metric" && owner != row+"/labels") {
 			return fact{}, fmt.Errorf("%w: subject_ref and value_ref must belong to the same record", ErrEvidenceMismatch)
 		}
+		subjectField = label
 		prefix = label + "=" + subject + " · "
 		citation += " + " + f.Subject
 	} else if row != "" {
@@ -105,6 +106,14 @@ func (e *evidence) directFact(f finding) (fact, error) {
 		age:     e.window.classify(timestamp), text: text, scalar: raw, unit: unit, citation: citation, origin: ref,
 	}
 	item.causeField = causeField
+	// Keep explicit service or workload identities even when a metric
+	// also carries labels for the exporter that collected it.
+	if subject == "" || subjectField == "device" || subjectField == "path" || subjectField == "mountpoint" {
+		if identity := src.resource(row, path); identity != "" && identity != subject {
+			item.display.subject = identity
+			item.display.detail = subject
+		}
+	}
 	if item.unit == "" && (field == "value" || field == "values") && strings.HasSuffix(path, "/1") && timestamp != "" && isPrometheus(src.call.Name) && src.percentQuery() {
 		item.display.unit = "%"
 	}
@@ -158,4 +167,34 @@ func (src *observation) sample(path string) (row, field, timestamp, unit string)
 	}
 	unit = src.leaves[row+"/unit"].value
 	return row, field, timestamp, unit
+}
+
+var resourceLabels = [...]string{"host", "hostname", "instance", "node", "pod", "exported_service", "service"}
+
+// Only use visible, same-record labels for display. Never borrow a host
+// from the alert or from a sibling measurement in the query result.
+func (src *observation) resource(row, path string) string {
+	label := func(key string) string {
+		v := src.leaves[key]
+		if key == path || !v.isString || len(v.value) > 128 || !printable(v.value) ||
+			strings.ContainsAny(v.value, "<>\x60\\[]{}@") || strings.Contains(v.value, "://") ||
+			(src.visible != nil && !src.visible[selection{path: key}]) {
+			return ""
+		}
+		return v.value
+	}
+	if cell := src.leaves[path]; cell.column != "" {
+		if cell.resourcePath == "" {
+			return ""
+		}
+		return label(cell.resourcePath)
+	}
+	for _, name := range resourceLabels {
+		for _, base := range []string{row, row + "/metric", row + "/labels"} {
+			if v := label(base + "/" + name); v != "" {
+				return v
+			}
+		}
+	}
+	return ""
 }

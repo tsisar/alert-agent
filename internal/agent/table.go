@@ -97,6 +97,14 @@ func (e *evidence) collectTable(ref origin, columns, rows []any) bool {
 			ts = cell("timestamp").value
 		}
 		field := cell("_field")
+		// Use a physical column, never a metric named "host" via _field.
+		var resourcePath string
+		for _, name := range resourceLabels {
+			if cell(name).isString {
+				resourcePath = parent.child(strconv.Itoa(index[name])).path
+				break
+			}
+		}
 		for j, raw := range columns {
 			path := parent.child(strconv.Itoa(j)).path
 			item, ok := ref.source.leaves[path]
@@ -108,6 +116,7 @@ func (e *evidence) collectTable(ref origin, columns, rows []any) bool {
 				item.column = field.value
 			}
 			item.timestamp = ts
+			item.resourcePath = resourcePath
 			ref.source.leaves[path] = item
 		}
 	}

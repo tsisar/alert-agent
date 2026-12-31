@@ -29,6 +29,7 @@ type callHistory struct {
 // Allow bounded report attempts without further tools when a cap is hit.
 type runBudget struct {
 	scopeRejected                 int
+	briefingAttempts              int
 	window                        contextWindow
 	limits                        config.InvestigationConfig
 	toolDeadline                  time.Time
@@ -57,6 +58,7 @@ func newBudget(ctx context.Context, limits config.InvestigationConfig) *runBudge
 func (b *runBudget) trace(span trace.Span) {
 	span.SetAttributes(
 		attribute.Int("alert_agent.tool_calls", b.calls),
+		attribute.Int("alert_agent.briefing_attempts", b.briefingAttempts),
 		attribute.Int("alert_agent.scope_rejections", b.scopeRejected),
 		attribute.Int("alert_agent.tool_previews", b.window.previews),
 		attribute.Int("alert_agent.evidence_reads", b.window.reads),

@@ -47,8 +47,9 @@ automatically scrubbed. Binary attachments, rejected drafts, transport credentia
 
 Individual content attributes over 32 KiB are omitted with
 `ego.input.truncated=true`. The accepted report is emitted on the root
-invocation. A tool-free `chat` span with `alert_agent.stage=briefing` covers
-the optional explanation. The root attribute `alert_agent.briefing` records
+invocation. Each attempt at the optional explanation produces a tool-free
+`chat` span with `alert_agent.stage=briefing`. The root counter
+`alert_agent.briefing_attempts` is separate from `alert_agent.report_attempts`. The root attribute `alert_agent.briefing` records
 `accepted`, `withheld`, `budget`, `context`, `interrupted`, `incomplete` or
 `invalid`. Go renders both outputs. The agent does not run
 an external evaluator, apply changes from Ego or persist a second session store.
