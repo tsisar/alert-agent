@@ -63,14 +63,14 @@ func (e *evidence) directFact(f finding) (fact, error) {
 	if len(unit) > 64 || len(timestamp) > 128 || !printable(unit+timestamp) {
 		return fact{}, ErrEvidenceMismatch
 	}
-	var prefix string
+	var prefix, subject string
 	if f.Subject != "" {
 		sid, sp, ok := strings.Cut(f.Subject, "#")
 		subjectLeaf, found := src.leaves[sp]
 		if src.visible != nil && !src.visible[selection{path: sp}] {
 			return fact{}, fmt.Errorf("%w: read the subject with read_evidence before citing", ErrEvidenceMismatch)
 		}
-		subject := subjectLeaf.value
+		subject = subjectLeaf.value
 		owner, label := splitPath(sp)
 		if subjectLeaf.column != "" {
 			label = subjectLeaf.column
@@ -85,6 +85,7 @@ func (e *evidence) directFact(f finding) (fact, error) {
 		prefix = row + " · "
 	}
 	causeField := isCauseField(field)
+	displayField := field
 	if field == "" {
 		field = src.call.Name
 	}
@@ -99,8 +100,14 @@ func (e *evidence) directFact(f finding) (fact, error) {
 	if f.Line != nil && strings.Contains(value.value, "\n") {
 		ref.line = *f.Line
 	}
-	item := fact{age: e.window.classify(timestamp), text: text, scalar: raw, unit: unit, citation: citation, origin: ref}
+	item := fact{
+		display: reading{subject: subject, field: displayField, value: raw, unit: unit, stamp: timestamp, logLine: f.Line != nil},
+		age:     e.window.classify(timestamp), text: text, scalar: raw, unit: unit, citation: citation, origin: ref,
+	}
 	item.causeField = causeField
+	if item.unit == "" && (field == "value" || field == "values") && strings.HasSuffix(path, "/1") && timestamp != "" && isPrometheus(src.call.Name) && src.percentQuery() {
+		item.display.unit = "%"
+	}
 	item.sourceClaim = causeField && value.isString && f.Line == nil && !decimalValue.MatchString(strings.TrimSpace(raw))
 	if timestamp != "" && ref.line == 0 && field != "timestamp" && field != "unit" {
 		e.compareSamples(&item, src, row)

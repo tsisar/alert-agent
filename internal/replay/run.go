@@ -202,6 +202,9 @@ func Run(ctx context.Context, c Case, cfg config.Config, provider llm.Provider, 
 	tracer := sdktrace.NewTracerProvider(sdktrace.WithSampler(sdktrace.AlwaysSample()), sdktrace.WithSyncer(collector{&score, c.Tools}))
 	defer func() { _ = tracer.Shutdown(context.Background()) }()
 	ag := agent.New(provider, playback, cfg.LLM, prompts(c.System)).WithReferenceTime(c.AsOf).WithLimits(cfg.Investigation).WithTracing(tracer, false).Quiet()
+	if c.Briefing {
+		ag = ag.WithBriefing()
+	}
 	timeout, _ := time.ParseDuration(c.Timeout)
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()

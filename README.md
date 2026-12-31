@@ -87,7 +87,9 @@ Run(ctx, payload, scenario)
 
 One agent handles every scenario. [Evidence checks and calculations](docs/agent-loop.md)
 apply to all reports. The model selects fields by reference. Go resolves the
-values, computes arithmetic and renders both messages. Reports separate
+values and computes arithmetic. The same model can then explain the selected
+readings in plain English without tools. Go inserts the measured values into
+the notification and its Markdown attachment. Reports separate
 observations, unverified explanations and source claims. When evidence
 conflicts, chat gets a warning and the report identifies the discrepancy.
 [Measurement time](docs/agent-loop.md#measurement-time) determines which
@@ -321,7 +323,7 @@ dropped.
 
 A validated report produces the following notifications per channel.
 
-1. **Summary** — alert name and selected observations (up to 280 characters), e.g. `HighCPU — service=api · cpu_percent=12`
+1. **Summary** — a short English assessment, selected measurements and a suggested diagnostic question when available
 2. **Full report** — Markdown document attached as a file.
 3. **Screenshots** — Panel images as photos (if `send_images` is enabled).
 

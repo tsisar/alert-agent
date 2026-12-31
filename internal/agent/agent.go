@@ -44,6 +44,7 @@ var templatePlaceholder = regexp.MustCompile(`<[A-Za-z]+(?:[ _-][A-Za-z]+)+>`)
 
 // Result holds the output of an agent investigation.
 type Result struct {
+	display             *presentation
 	MeasurementFallback bool // Original alert must accompany these measurements.
 	Summary             string
 	Report              string
@@ -65,7 +66,7 @@ func (*TimeoutWithImages) Unwrap() error { return context.DeadlineExceeded }
 // Recorder decorates the provider and filtered tools for a single investigation.
 // Its finish callback runs even if validation fails.
 type Recorder interface {
-	Start(payload *model.WebhookPayload, sc *scenario.Scenario, system, modelName string, provider llm.Provider, tools ToolExecutor) (llm.Provider, ToolExecutor, func())
+	Start(payload *model.WebhookPayload, sc *scenario.Scenario, system, modelName string, briefing bool, provider llm.Provider, tools ToolExecutor) (llm.Provider, ToolExecutor, func())
 }
 
 func (a Agent) WithRecorder(rec Recorder) *Agent {
@@ -78,6 +79,7 @@ func (a Agent) Quiet() *Agent { a.quiet = true; return &a }
 
 // Agent orchestrates an LLM tool-use loop to investigate a Grafana alert.
 type Agent struct {
+	briefing       bool
 	now            func() time.Time
 	recorder       Recorder
 	quiet          bool
@@ -147,7 +149,7 @@ func (a Agent) Run(ctx context.Context, payload *model.WebhookPayload, sc *scena
 	var filter ToolExecutor = NewFilteredExecutor(a.executor, sc.Tools)
 	if a.recorder != nil {
 		var finish func()
-		a.provider, filter, finish = a.recorder.Start(payload, sc, prompts.System, a.llmCfg.Model, a.provider, filter)
+		a.provider, filter, finish = a.recorder.Start(payload, sc, prompts.System, a.llmCfg.Model, a.briefing, a.provider, filter)
 		defer finish()
 	}
 	tools := newImageExecutor(filter, sc.SendImages)
@@ -326,6 +328,13 @@ func (a Agent) Run(ctx context.Context, payload *model.WebhookPayload, sc *scena
 					return nil, err
 				}
 				accepted.Images = initial.Images
+			}
+			if a.briefing {
+				status := a.present(ctx, budget, payload, accepted)
+				span.SetAttributes(attribute.String("alert_agent.briefing", status))
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
 			}
 			if !a.quiet {
 				log.Infof("agent finished: iterations=%d tool_calls=%d observations=%d review=%s report_length=%d", budget.turns, budget.calls, len(facts.sources), budget.reviewOutcome, len(accepted.Report))

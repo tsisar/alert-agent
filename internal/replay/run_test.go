@@ -227,3 +227,26 @@ func TestReplayUsesRecordedTimeForFreshness(t *testing.T) {
 		t.Fatalf("%+v", got)
 	}
 }
+
+func TestReplayBriefing(t *testing.T) {
+	c := example(t, "disk-stale-webhook")
+	c.Briefing = true
+	c.Expect = nil
+	note := c.Turns[1]
+	note.Content = `{"summary":"The data volume is above the alert threshold.","assessment":"The reading has no timestamp, so current usage is unknown.","next_check":"Does the latest sample still show high usage?","support":[1]}`
+	c.Turns = append(c.Turns, note)
+	got := Run(t.Context(), c, testCfg, nil, true)
+	if got.Misses != 0 || got.Turns != len(c.Turns) || !strings.Contains(got.Summary, "data volume") || !strings.Contains(got.Report, "81.25%") || strings.Contains(got.Report, "s1#") || strings.Contains(got.Summary, "84.04") {
+		t.Fatalf("%+v", got)
+	}
+}
+
+func TestBriefingPreservesConflictWithoutPointers(t *testing.T) {
+	c := example(t, "conflicting-sample")
+	c.Briefing = true
+	c.Expect = nil
+	got := Run(t.Context(), c, testCfg, nil, true)
+	if got.Misses != 0 || got.Turns != len(c.Turns) || !strings.Contains(got.Summary, "conflict") || !strings.Contains(got.Report, "another reading") || strings.Contains(got.Report, "#/") {
+		t.Fatalf("%+v", got)
+	}
+}

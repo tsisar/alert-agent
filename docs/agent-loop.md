@@ -39,7 +39,9 @@ dispatch by scenario name, service, metric or data source.
    submit reports without tools. A truncated response cannot authorize
    publication.
 5. After the first valid report, the agent may perform one targeted check.
-   Go renders the document and summary from validated findings. If the report cannot
+   The server requests a [brief explanation](#incident-briefing) when the
+   evidence and remaining budget allow. Go renders the document and summary
+   from validated findings. If the report cannot
    be validated, the configured Slack and Telegram destinations receive
    the original alert plus `grafana-alert.json`. This also applies to a timeout
    or missing evidence. An independent observation from a complete, scoped
@@ -207,9 +209,9 @@ a valid submission is
 }
 ```
 
-The chat summary for an alert named HighCPU is
-`HighCPU — service=worker · cpu_percent=95 (time unknown)`. The document shows both
-observations, references and the ordered calculation. Only the document
+For an alert named HighCPU, the chat message includes the worker reading
+as **95%** with its time marked unknown. Exact observations, source references
+and the calculation remain available in a private replay. Only the document
 contains hypotheses and missing information. Both note types must contain
 printable text without numeric characters. Hypotheses need supporting IDs.
 Unknown fields, repeated finding IDs, missing references, cross-row subjects
@@ -217,9 +219,27 @@ and model-written summaries reject the submission.
 
 A draft is limited to 64 KiB, 64 findings and 16 notes. IDs start with a
 letter and can contain ASCII letters, digits, underscores and hyphens, up to
-32 characters. A summary selects whole findings by ID in order. By default the agent prefers the first recent finding eligible for chat,
-then falls back to the first finding. If none fits safely within 280 characters the message
-directs the reader to the document.
+32 characters. The model selects findings by ID. By default the agent prefers
+the first recent finding eligible for chat, then falls back to the first finding.
+
+## Incident briefing
+
+After validation and review, the server may ask the same model for an English
+summary, an assessment of impact and uncertainty, and a diagnostic question.
+The request includes only the alert title and up to twelve selected readings
+with local IDs. It has no tools or investigation history. The deadline is at
+most fifteen seconds, bounded by the remaining investigation budget and the
+age of recent samples.
+
+The application rejects malformed responses, unknown or repeated support IDs,
+digits and markup in prose. These checks cannot prove a qualitative inference.
+Conflicts, stale evidence without recent samples and measurement recovery
+skip this request. A missing or rejected explanation leaves the validated
+observations available. It does not trigger another investigation.
+
+Chat lists at most six short readings. The attachment carries measurement
+times in UTC and any evidence gaps. Logs and internal JSON pointers stay out
+of ordinary notifications. The original-alert fallback is unchanged.
 
 ## Measurement time
 
@@ -324,7 +344,10 @@ Subjects must belong to the same record, including nested `metric` or
 `labels` fields. For `value` or `values` timestamp/value pairs the renderer
 keeps the source timestamp and looks up labels on the parent series.
 Explicit sibling `unit` and `timestamp` fields provide additional context.
-The renderer preserves field names. Missing units are never inferred.
+Replay findings preserve exact field names and units. For display, explicit
+percentage fields and simple PromQL ratios of the form `100 * metric / metric`
+with the same metric name are shown as percentages rounded to two decimals.
+A threshold in the alert title alone never determines a unit.
 
 ## Calculations and limitations
 

@@ -33,6 +33,7 @@ type evidence struct {
 // units and measurement timestamps) without imposing a particular tool schema.
 // Never serialize this object into notifications or telemetry.
 type observation struct {
+	percentage *bool
 	call       llm.ToolCall
 	request    queryID
 	receivedAt time.Time

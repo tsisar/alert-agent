@@ -56,6 +56,11 @@ Keep the complete MCP result in `calls`. Local `read_evidence` requests belong
 only in model turns. Replay rebuilds each page from the source, so changing
 the byte limit can change which references are visible to a scripted model.
 
+New server recordings set `"briefing": true` to enable the optional English
+explanation. Include its recorded model turn when the agent requested one.
+Older files omit the flag and keep their original summary format. Exact
+findings remain independent of display rounding.
+
 ## Record one firing investigation
 
 Recording is off by default. To collect one case in an approved environment,

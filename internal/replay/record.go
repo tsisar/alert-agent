@@ -36,7 +36,7 @@ func NewRecorder(path string) (*Recorder, error) {
 	return &Recorder{path: path}, nil
 }
 
-func (r *Recorder) Start(p *model.WebhookPayload, sc *scenario.Scenario, system, modelName string, provider llm.Provider, tools agent.ToolExecutor) (llm.Provider, agent.ToolExecutor, func()) {
+func (r *Recorder) Start(p *model.WebhookPayload, sc *scenario.Scenario, system, modelName string, briefing bool, provider llm.Provider, tools agent.ToolExecutor) (llm.Provider, agent.ToolExecutor, func()) {
 	if !r.taken.CompareAndSwap(false, true) {
 		return provider, tools, func() {}
 	}
@@ -45,7 +45,7 @@ func (r *Recorder) Start(p *model.WebhookPayload, sc *scenario.Scenario, system,
 		data: Case{
 			Name: sc.Name, Alert: *p, Scenario: sc.Name, Prompt: sc.Prompt,
 			System: system, Model: modelName, Priority: sc.Priority, Timeout: sc.Timeout.String(),
-			SendImages: sc.SendImages, Tools: tools.Tools(),
+			SendImages: sc.SendImages, Tools: tools.Tools(), Briefing: briefing,
 		},
 	}
 	return s, s, func() {

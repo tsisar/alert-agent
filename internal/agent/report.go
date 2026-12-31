@@ -79,6 +79,7 @@ type finding struct {
 }
 
 type fact struct {
+	display     reading
 	age         sampleAge
 	number      int
 	text        string
@@ -142,6 +143,7 @@ func (e *evidence) validateReport(content string, attempts int, name string) (*R
 			fmt.Fprintf(&report, " — %s", inline(item.citation))
 		}
 	}
+	observationsEnd := report.Len()
 	diagnosis, err := draft.diagnose(&report, facts, freshness)
 	if err != nil {
 		return nil, err
@@ -172,7 +174,9 @@ func (e *evidence) validateReport(content string, attempts int, name string) (*R
 	if diagnosis.Status == conflicting {
 		summary = summaryName(name) + " — conflicting evidence."
 	}
-	return &Result{Report: report.String(), Summary: summary, Findings: observations, Diagnosis: diagnosis, Freshness: freshness}, nil
+	result := &Result{Report: report.String(), Summary: summary, Findings: observations, Diagnosis: diagnosis, Freshness: freshness}
+	result.display = draft.presentation(name, facts, result.Report[observationsEnd:])
+	return result, nil
 }
 
 func validNote(s string) bool {
@@ -249,5 +253,12 @@ func derivedFact(f finding, facts map[string]fact) (fact, error) {
 	if f.Op == "percent" {
 		result += "%"
 	}
-	return fact{age: max(a.age, b.age), text: fmt.Sprintf("%s(%s) = %s", f.Op, args, result), citation: citation}, nil
+	display := reading{field: operationName(f.Op), value: result}
+	if f.Op == "round" || a.display.subject == b.display.subject {
+		display.subject = a.display.subject
+	}
+	if f.Op == "round" {
+		display.unit, display.stamp = a.display.unit, a.display.stamp
+	}
+	return fact{display: display, age: max(a.age, b.age), text: fmt.Sprintf("%s(%s) = %s", f.Op, args, result), citation: citation}, nil
 }

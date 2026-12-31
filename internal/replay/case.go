@@ -21,6 +21,7 @@ import (
 const maxCaseBytes = 16 << 20
 
 type Case struct {
+	Briefing   bool                 `json:"briefing,omitempty"`
 	AsOf       time.Time            `json:"as_of,omitzero"`
 	Name       string               `json:"name"`
 	Alert      model.WebhookPayload `json:"alert"`

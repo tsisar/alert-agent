@@ -86,7 +86,7 @@ var serveCmd = &cobra.Command{
 		log.Infof("LLM provider initialized: provider=%s model=%s", cfg.LLM.Provider, cfg.LLM.Model)
 
 		// Create agent
-		ag := agent.New(provider, mcpMgr, cfg.LLM, promptRepo).WithLimits(cfg.Investigation)
+		ag := agent.New(provider, mcpMgr, cfg.LLM, promptRepo).WithLimits(cfg.Investigation).WithBriefing()
 
 		if recordReplay != "" {
 			r, err := replay.NewRecorder(recordReplay)
