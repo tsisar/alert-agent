@@ -103,7 +103,9 @@ func TestScopeBlocksCrossServiceEvenWithCorrectPointers(t *testing.T) {
 				return &llm.ToolResult{Content: `{"data":[{"metric":{"tenant":"red"},"value":[1700000000,"987"]}]}`}, nil
 			}}
 			provider := &mockProvider{responses: []*llm.ChatResponse{batch, submit(draft), submit(draft)}}
-			result, err := New(provider, ex, testLLMConfig(), testPrompts()).Run(t.Context(), payload, sc)
+			ag := New(provider, ex, testLLMConfig(), testPrompts())
+			ag.limits.MaxReportAttempts = 2
+			result, err := ag.Run(t.Context(), payload, sc)
 			if result != nil || !errors.Is(err, ErrEvidenceMismatch) || ex.calls != tc.calls {
 				t.Fatalf("result=%v err=%v MCP=%d", result, err, ex.calls)
 			}

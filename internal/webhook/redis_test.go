@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -125,8 +126,12 @@ func TestRedisQueue_EnqueueAndProcess(t *testing.T) {
 	if err := json.Unmarshal([]byte(dataStr), &rj); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
-	if rj.Payload.GroupKey != "test-key-1" {
-		t.Fatalf("expected groupKey 'test-key-1', got %q", rj.Payload.GroupKey)
+	var decoded model.WebhookPayload
+	if err := json.Unmarshal(rj.Payload, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded.GroupKey != "test-key-1" {
+		t.Fatalf("expected groupKey 'test-key-1', got %q", decoded.GroupKey)
 	}
 	if rj.ScenarioName != "catch-all" {
 		t.Fatalf("expected scenario 'catch-all', got %q", rj.ScenarioName)
@@ -335,8 +340,12 @@ func TestRedisQueue_ProcessMessageUnknownScenario(t *testing.T) {
 
 	q := &RedisQueue{client: rdb, consumer: "test-consumer"}
 
+	payload, err := json.Marshal(testPayload("unknown-scenario-key"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	rj := redisJob{
-		Payload:      testPayload("unknown-scenario-key"),
+		Payload:      payload,
 		ScenarioName: "nonexistent",
 	}
 	data, _ := json.Marshal(rj)
@@ -448,12 +457,14 @@ func TestRedisInvestigationCooldown(t *testing.T) {
 			if err := ensureGroup(ctx, client); err != nil {
 				t.Fatal(err)
 			}
-			h, _, p, _ := verificationHandler(t)
+			h, _, p, delivered := verificationHandler(t)
 			p.draft = `{"findings":[{"id":"a","value_ref":"` + tc.ref + `"}]}`
 			h.dedup = NewRedisDedup(client, 72*time.Hour)
 			q := &RedisQueue{client: client}
 			h.SetQueue(q)
-			fire := func() string { return postAlerts(t, h, "g", alertJSON("firing", "a")) }
+			fire := func() string {
+				return postAlerts(t, h, "g", `{"status":"firing","fingerprint":"a","custom":9007199254740993}`)
+			}
 			if fire() != "accepted" || fire() != "suppressed" {
 				t.Fatal("expected one job while pending")
 			}
@@ -462,6 +473,9 @@ func TestRedisInvestigationCooldown(t *testing.T) {
 				t.Fatal(err)
 			}
 			q.processMessage(ctx, h, h.scenarios, streams[0].Messages[0], 1)
+			if tc.name == "withheld" && (p.calls != 6 || len(delivered.messages) != 1 || delivered.filename != "grafana-alert.json" || !strings.Contains(delivered.document, "9007199254740993")) {
+				t.Fatalf("expected one raw delivery after five attempts, calls=%d delivery=%+v", p.calls, delivered)
+			}
 			if got := s.TTL(redisKeyDedup + dedupKey("g|a")); got != tc.want {
 				t.Fatalf("ttl=%s want=%s", got, tc.want)
 			}

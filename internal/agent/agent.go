@@ -44,12 +44,13 @@ var templatePlaceholder = regexp.MustCompile(`<[A-Za-z]+(?:[ _-][A-Za-z]+)+>`)
 
 // Result holds the output of an agent investigation.
 type Result struct {
-	Summary   string
-	Report    string
-	Images    [][]byte
-	Findings  []string
-	Diagnosis Diagnosis
-	Freshness Freshness
+	MeasurementFallback bool // Original alert must accompany these measurements.
+	Summary             string
+	Report              string
+	Images              [][]byte
+	Findings            []string
+	Diagnosis           Diagnosis
+	Freshness           Freshness
 }
 
 // TimeoutWithImages retains completed captures for the timeout notice.
@@ -119,13 +120,15 @@ func (a Agent) Run(ctx context.Context, payload *model.WebhookPayload, sc *scena
 		now:    a.now,
 		window: sampleWindow{asOf: a.now().UTC(), started: latestStart(payload), maxAge: a.limits.MaxSampleAge},
 	}
-	var collectionRetry, reportRetry, measurementFallback bool
+	var collectionRetry, reportRetry bool
+	reportAttempts := 0
 	defer func() {
 		budget.trace(span)
 		corrected := collectionRetry || reportRetry
 		span.SetAttributes(
 			attribute.Int("alert_agent.observations", len(facts.sources)),
-			attribute.Bool("alert_agent.correction_success", corrected && !measurementFallback && result != nil && len(facts.sources) > 0),
+			attribute.Int("alert_agent.report_attempts", reportAttempts),
+			attribute.Bool("alert_agent.correction_success", corrected && result != nil && !result.MeasurementFallback && len(facts.sources) > 0),
 			attribute.Int("alert_agent.numeric_matches", facts.count),
 			attribute.Bool("alert_agent.collection_retry", collectionRetry),
 			attribute.Bool("alert_agent.report_retry", reportRetry),
@@ -189,9 +192,9 @@ func (a Agent) Run(ctx context.Context, payload *model.WebhookPayload, sc *scena
 	systemPrompt := prompts.System + evidenceInstructions + planningInstructions + budget.instructions() + facts.window.instructions()
 	withReport := append(toolDefs[:len(toolDefs):len(toolDefs)], reportTool())
 
-	// The last request can only finish the report. It goes through the
-	// same validation as an ordinary response and retains collected images.
-	for i := 0; i <= maxIterations; i++ {
+	// Collection and report validation have separate limits. Once collection
+	// stops, only a rejected draft can trigger another tool-free request.
+	for i := 0; ; i++ {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -208,7 +211,7 @@ func (a Agent) Run(ctx context.Context, payload *model.WebhookPayload, sc *scena
 				return nil, ErrNoEvidence
 			}
 			toolDefs = nil
-			messages = append(messages, llm.Message{Role: llm.RoleUser, Content: "Finish now with the submit_report JSON object using only evidence already collected."})
+			messages = append(messages, llm.Message{Role: llm.RoleUser, Content: `Finish now. Return only {"findings":[{"id":"a","value_ref":"<exact evidence pointer>"}],"summary_ids":["a"]}. Replace the placeholder with a real pointer to a recent measurement already seen. No Markdown or report text.`})
 		}
 		if !a.quiet {
 			log.Debugf("[agent] iteration %d: sending %d messages to LLM", i+1, len(messages))
@@ -268,20 +271,27 @@ func (a Agent) Run(ctx context.Context, payload *model.WebhookPayload, sc *scena
 				return &Result{Summary: text, Report: text, Images: images}, nil
 			}
 			name := alertName(payload)
+			if len(facts.sources) > 0 {
+				reportAttempts++
+			}
 			accepted, reportErr := facts.validateReport(draft, budget.calls, name)
 			if reportErr != nil {
 				span.SetAttributes(attribute.String("alert_agent.rejection_reason", outcome(reportErr)))
 				span.AddEvent("alert_agent.report_rejected", trace.WithAttributes(attribute.String("reason", outcome(reportErr)), attribute.Int("iteration", i+1)))
-				// A premature answer cannot consume the one retry for a
-				// malformed report after actual measurements arrive.
-				retry := &reportRetry
+				// Keep the pre-evidence correction separate. Only submitted
+				// drafts consume report attempts, not tool calls or review turns.
+				retry := reportAttempts < a.limits.MaxReportAttempts
 				if len(facts.sources) == 0 {
-					retry = &collectionRetry
+					retry = !collectionRetry
 				}
-				if !*retry && !final {
-					*retry = true
+				if retry {
+					if len(facts.sources) == 0 {
+						collectionRetry = true
+					} else {
+						reportRetry = true
+					}
 					if !a.quiet {
-						log.Warnf("[agent] rejecting final answer: %v", reportErr)
+						log.Warnf("[agent] rejecting answer: report_attempt=%d limit=%d err=%v", reportAttempts, a.limits.MaxReportAttempts, reportErr)
 					}
 					// Do not feed a rejected draft and its invented values back to the model.
 					messages = append(messages, llm.Message{Role: llm.RoleUser, Content: correctionMessage(reportErr)})
@@ -294,7 +304,7 @@ func (a Agent) Run(ctx context.Context, payload *model.WebhookPayload, sc *scena
 				if accepted == nil {
 					return nil, fmt.Errorf("final answer (iteration %d): %w", i+1, reportErr)
 				}
-				measurementFallback = true
+				accepted.MeasurementFallback = true
 				span.SetAttributes(attribute.Bool("alert_agent.measurement_fallback", true))
 				if !a.quiet {
 					log.Warnf("[agent] rejected final draft (%s), reporting verified measurements only", outcome(reportErr))
@@ -303,7 +313,7 @@ func (a Agent) Run(ctx context.Context, payload *model.WebhookPayload, sc *scena
 			accepted.Images = images
 			plan := reviewPlan{budget: budget, facts: &facts, tools: tools, prior: req, draft: draft, name: name}
 			initial := accepted
-			if !measurementFallback {
+			if !accepted.MeasurementFallback {
 				accepted = a.review(ctx, plan, accepted)
 			}
 			if err := ctx.Err(); err != nil {
@@ -345,7 +355,6 @@ func (a Agent) Run(ctx context.Context, payload *model.WebhookPayload, sc *scena
 		messages = append(messages, batch...)
 	}
 
-	return nil, ErrIncompleteReport
 }
 
 func checkText(content string) error {
@@ -373,7 +382,7 @@ func correctionMessage(reason error) string {
 	case errors.Is(reason, ErrUnverifiedNumber):
 		return "Invalid calculation. Use only IDs of earlier numeric observations, valid precision and a nonzero divisor."
 	case errors.Is(reason, ErrEvidenceMismatch), errors.Is(reason, ErrInvalidReport):
-		return "Rejected: " + reason.Error() + ". Copy the quoted references from Evidence. Omit subject_ref unless a separate label is present. If data is missing, request it before submitting the report."
+		return "Rejected: " + reason.Error() + ". Retry submit_report using direct findings only. Copy the exact sN# pointer LEFT of = into value_ref, never its value. For subject_ref use a distinct label in the same row or omit it. Omit hypotheses, root_cause_id and calculations. Select recent findings for summary_ids."
 	case errors.Is(reason, ErrNoToolCalls):
 		return "Your answer was rejected: you did not call any tools, so its values are not verified. " +
 			"Do not rely on the alert payload alone and do not invent values, timestamps or tool results. " +

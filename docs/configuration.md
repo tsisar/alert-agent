@@ -22,6 +22,7 @@ database:
   dsn: "./alert-agent.db"    # File path (sqlite) or connection string (pg/mysql)
 
 investigation:
+  max_report_attempts: 5
   review_enabled: true
   max_sample_age: 5m
   max_tokens: 150000
@@ -69,6 +70,7 @@ All parameters can be overridden via env vars. A `.env` file is loaded automatic
 | `LLM_REASONING_EFFORT`              | `llm.reasoning_effort`     | — (off)          | Reasoning/thinking effort: `low`, `medium`, `high` (see note) |
 | `LLM_SUMMARY_MAX_TOKENS`            | `llm.summary_max_tokens`   | `4096`           | Max tokens for paused/resolved (increase for reasoning models) |
 | `LLM_CONTEXT_LIMIT`                 | `llm.context_limit`        | `0`              | Model context window (0 disables the whole-request check)                           |
+| `INVESTIGATION_MAX_REPORT_ATTEMPTS` | `investigation.max_report_attempts` | `5` | Total report drafts including the first. Set to 1 to disable corrections. Corrections after the soft token limit use existing evidence only. |
 | `INVESTIGATION_MAX_SAMPLE_AGE` | `investigation.max_sample_age` | `5m` | Positive duration for the [measurement freshness check](agent-loop.md#measurement-time) |
 | `INVESTIGATION_REVIEW_ENABLED` | `investigation.review_enabled` | `true` | Allow [one additional evidence check](agent-loop.md#planning-and-stopping) for gaps, conflicts or unverified hypotheses |
 | `INVESTIGATION_MAX_TOKENS` | `investigation.max_tokens` | `150000` | Soft limit on cumulative input and output tokens, including replayed history |
@@ -119,6 +121,7 @@ workload may need a higher `INVESTIGATION_MAX_UNCHANGED_CALLS` value.
 ```yaml
 env:
   INVESTIGATION_REVIEW_ENABLED: "true"
+  INVESTIGATION_MAX_REPORT_ATTEMPTS: "5"
   INVESTIGATION_MAX_SAMPLE_AGE: "5m"
   INVESTIGATION_MAX_TOKENS: "150000"
   INVESTIGATION_MAX_TOOL_CALLS: "40"

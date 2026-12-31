@@ -94,6 +94,18 @@
           "Arguments": "{\"findings\": [{\"id\": \"now\", \"value_ref\": \"89.5\"}], \"root_cause_id\": \"now\"}"
         }
       ]
+    },
+    {
+      "FinishReason": "stop",
+      "Content": "Unverified usage 99.9%"
+    },
+    {
+      "FinishReason": "stop",
+      "Content": "Unverified usage 99.9%"
+    },
+    {
+      "FinishReason": "stop",
+      "Content": "Unverified usage 99.9%"
     }
   ],
   "expect": {

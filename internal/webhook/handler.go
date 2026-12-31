@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"sort"
 	"strings"
@@ -52,7 +53,11 @@ func (h *Handler) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxBodySize)
 
 	var payload model.WebhookPayload
-	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+	raw, err := io.ReadAll(r.Body)
+	if err == nil {
+		err = json.Unmarshal(raw, &payload)
+	}
+	if err != nil {
 		log.Errorf("failed to decode webhook payload: %v", err)
 		http.Error(w, "invalid payload", http.StatusBadRequest)
 		return
@@ -109,7 +114,7 @@ func (h *Handler) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 	// Deduplicate each firing alert separately within the cooldown period, so a
 	// new alert joining an already-reported group is still investigated.
 	owner := rand.Text()
-	fresh := h.freshAlerts(&payload, owner)
+	fresh, indices := h.freshAlerts(&payload, owner)
 	if len(fresh) == 0 {
 		log.Infof("alert suppressed (cooldown): groupKey=%s", payload.GroupKey)
 		w.Header().Set(contentType, "application/json")
@@ -121,12 +126,13 @@ func (h *Handler) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 	if n := len(payload.Alerts); len(fresh) < n {
 		// These fields summarize the entire group, including suppressed alerts.
 		payload.Message, payload.Title = "", ""
+		raw = filteredWebhook(raw, &payload, indices)
 		log.Infof("investigating %d new of %d alerts (rest in cooldown): groupKey=%s", len(fresh), n, payload.GroupKey)
 	}
 	payload.Alerts = fresh
 
 	if h.queue != nil {
-		h.queue.Enqueue(job{payload: &payload, scenario: sc, owner: owner})
+		h.queue.Enqueue(job{payload: &payload, scenario: sc, owner: owner, raw: raw})
 	}
 
 	w.Header().Set(contentType, "application/json")
@@ -135,17 +141,19 @@ func (h *Handler) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 }
 
 // freshAlerts returns the firing alerts not seen within the cooldown period.
-func (h *Handler) freshAlerts(payload *model.WebhookPayload, owner string) []model.Alert {
+func (h *Handler) freshAlerts(payload *model.WebhookPayload, owner string) ([]model.Alert, []int) {
 	var fresh []model.Alert
-	for _, a := range payload.Alerts {
+	var indices []int
+	for i, a := range payload.Alerts {
 		if a.Status == "resolved" {
 			continue
 		}
 		if h.dedup.Reserve(alertDedupKey(payload.GroupKey, a), owner) {
 			fresh = append(fresh, a)
+			indices = append(indices, i)
 		}
 	}
-	return fresh
+	return fresh, indices
 }
 
 // alertDedupKey identifies a single alert within its notification group.
@@ -244,33 +252,25 @@ func (h *Handler) investigate(j job) error {
 	// Sending must not inherit an expired investigation deadline.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if err != nil {
-		reason := ""
+	if err != nil || result.MeasurementFallback {
+		var images [][]byte
+		var measured string
+		var timeout *agent.TimeoutWithImages
 		switch {
-		case errors.Is(err, context.DeadlineExceeded):
-			reason = "Investigation timed out."
-		case errors.Is(err, agent.ErrNoEvidence), errors.Is(err, agent.ErrNoToolCalls):
-			reason = "No usable tool results."
-		case errors.Is(err, agent.ErrInvalidReport), errors.Is(err, agent.ErrEvidenceMismatch), errors.Is(err, agent.ErrUnverifiedNumber), errors.Is(err, agent.ErrRawJSONReport), errors.Is(err, agent.ErrIncompleteReport):
-			reason = "The report did not pass validation."
+		case err == nil:
+			measured, images = result.Summary, result.Images
+		case errors.As(err, &timeout):
+			images = timeout.Images
+		case errors.Is(err, context.DeadlineExceeded), errors.Is(err, agent.ErrNoEvidence), errors.Is(err, agent.ErrNoToolCalls),
+			errors.Is(err, agent.ErrInvalidReport), errors.Is(err, agent.ErrEvidenceMismatch), errors.Is(err, agent.ErrUnverifiedNumber),
+			errors.Is(err, agent.ErrRawJSONReport), errors.Is(err, agent.ErrIncompleteReport):
+			// No usable validated report. The inbound alert is still useful.
 		default:
 			return fmt.Errorf("investigation (scenario %s): %w", sc.Name, err)
 		}
-		log.Warnf("investigation incomplete: scenario=%s err=%v", sc.Name, err)
-		name := payload.CommonLabels["alertname"]
-		if name == "" {
-			name = "Grafana alert"
-		}
-		for _, t := range channelTargets(sc.Channels, h.defaultChannels) {
-			if n := h.notifiers[t.name]; n != nil && t.dest != "" {
-				if err := n.SendMessage(ctx, t.dest, name+" — "+reason+" Current values are unverified."); err != nil {
-					return fmt.Errorf("send %s investigation notice: %w", t.name, err)
-				}
-				var timeout *agent.TimeoutWithImages
-				if sc.SendImages && errors.As(err, &timeout) {
-					sendImages(ctx, n, t.name, t.dest, timeout.Images)
-				}
-			}
+		log.Warnf("sending original alert: scenario=%s measurements=%t err=%v", sc.Name, measured != "", err)
+		if err := h.sendRawAlert(ctx, j, measured, images); err != nil {
+			return err
 		}
 		h.shortenCooldown(j)
 		return nil

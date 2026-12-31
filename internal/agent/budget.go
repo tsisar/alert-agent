@@ -26,7 +26,7 @@ type callHistory struct {
 }
 
 // A token cap is soft: the provider reports usage after each model request.
-// Allow one final report without further tool execution when a cap is hit.
+// Allow bounded report attempts without further tools when a cap is hit.
 type runBudget struct {
 	scopeRejected                 int
 	window                        contextWindow

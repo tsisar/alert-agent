@@ -2,6 +2,7 @@ package webhook
 
 import (
 	"context"
+	"encoding/json"
 
 	"github.com/tsisar/alert-agent/internal/model"
 	"github.com/tsisar/alert-agent/internal/scenario"
@@ -10,7 +11,8 @@ import (
 
 // job represents a single unit of work to be processed by the queue worker.
 type job struct {
-	owner    string // unique dedup reservation for this batch
+	raw      json.RawMessage // Original Grafana JSON, scoped to the admitted alerts.
+	owner    string          // unique dedup reservation for this batch
 	payload  *model.WebhookPayload
 	scenario *scenario.Scenario
 	prompt   string // non-empty for status notifications (resolved/paused)

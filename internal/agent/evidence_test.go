@@ -75,6 +75,7 @@ func TestRunEvidenceBoundary(t *testing.T) {
 				return &llm.ToolResult{Content: tc.input}, nil
 			}}
 			ag := New(p, ex, testLLMConfig(), testPrompts()).WithReferenceTime(time.Unix(1775549400, 0))
+			ag.limits.MaxReportAttempts = 2
 			payload := testPayload()
 			payload.Alerts[0].Values = map[string]float64{"B": 97}
 			payload.CommonAnnotations = map[string]string{"description": "Old value 97%"}
@@ -109,10 +110,12 @@ func TestRunBudgetStillValidates(t *testing.T) {
 			call.ToolCalls[0].Arguments = fmt.Sprintf(`{"step":%d}`, i)
 			p.responses = append(p.responses, call)
 		}
-		p.responses = append(p.responses, answer(tc.content))
 		ag := New(p, &mockExecutor{tools: testTools}, testLLMConfig(), testPrompts())
+		for range ag.limits.MaxReportAttempts {
+			p.responses = append(p.responses, answer(tc.content))
+		}
 		result, err := ag.Run(context.Background(), testPayload(), testScenario())
-		if result != nil || !errors.Is(err, tc.want) || len(p.requests[maxIterations].Tools) != 0 {
+		if result != nil || !errors.Is(err, tc.want) || p.calls != maxIterations+ag.limits.MaxReportAttempts || len(p.requests[maxIterations].Tools) != 0 {
 			t.Fatalf("result=%v err=%v", result, err)
 		}
 	}
@@ -154,6 +157,7 @@ func TestEvidenceDoesNotCrossInvestigations(t *testing.T) {
 		return &llm.ToolResult{Content: `{"other":12}`}, nil
 	}}
 	ag := New(p, ex, testLLMConfig(), testPrompts())
+	ag.limits.MaxReportAttempts = 2
 	for _, want := range []error{nil, ErrEvidenceMismatch} {
 		if _, err := ag.Run(context.Background(), testPayload(), testScenario()); !errors.Is(err, want) {
 			t.Fatalf("err=%v want=%v", err, want)

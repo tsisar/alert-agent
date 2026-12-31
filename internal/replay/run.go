@@ -77,34 +77,36 @@ func (p prompts) Set(string, string) error   { return errors.New("read-only prom
 func (p prompts) Invalidate()                {}
 
 type Score struct {
-	Case            string          `json:"case"`
-	Outcome         string          `json:"outcome"`
-	Status          string          `json:"status"`
-	Failures        []string        `json:"failures,omitempty"`
-	Freshness       agent.Freshness `json:"freshness"`
-	ReviewReason    string          `json:"review_reason,omitempty"`
-	ReviewOutcome   string          `json:"review_outcome,omitempty"`
-	Diagnosis       string          `json:"diagnosis,omitempty"`
-	Hypotheses      int             `json:"hypotheses"`
-	Conflicts       int             `json:"conflicts"`
-	Missing         int             `json:"missing_evidence"`
-	Previews        int             `json:"tool_previews"`
-	Reads           int             `json:"evidence_reads"`
-	Compactions     int             `json:"context_compactions"`
-	BytesRemoved    int             `json:"tool_bytes_removed"`
-	ScopeRejections int             `json:"scope_rejections"`
-	CollectionRetry bool            `json:"collection_retry"`
-	ReportRetry     bool            `json:"report_retry"`
-	ToolCalls       int             `json:"tool_calls"`
-	Misses          int             `json:"misses"`
-	Turns           int             `json:"turns"`
-	Tokens          int             `json:"tokens"`
-	Estimated       bool            `json:"estimated_tokens"`
-	Correction      bool            `json:"correction"`
-	Rejection       string          `json:"rejection,omitempty"`
-	Summary         string          `json:"summary,omitempty"`
-	Report          string          `json:"report,omitempty"`
-	Findings        []string        `json:"findings,omitempty"`
+	Case                string          `json:"case"`
+	Outcome             string          `json:"outcome"`
+	Status              string          `json:"status"`
+	Failures            []string        `json:"failures,omitempty"`
+	Freshness           agent.Freshness `json:"freshness"`
+	ReviewReason        string          `json:"review_reason,omitempty"`
+	ReviewOutcome       string          `json:"review_outcome,omitempty"`
+	Diagnosis           string          `json:"diagnosis,omitempty"`
+	Hypotheses          int             `json:"hypotheses"`
+	Conflicts           int             `json:"conflicts"`
+	Missing             int             `json:"missing_evidence"`
+	Previews            int             `json:"tool_previews"`
+	Reads               int             `json:"evidence_reads"`
+	Compactions         int             `json:"context_compactions"`
+	BytesRemoved        int             `json:"tool_bytes_removed"`
+	ScopeRejections     int             `json:"scope_rejections"`
+	CollectionRetry     bool            `json:"collection_retry"`
+	ReportRetry         bool            `json:"report_retry"`
+	ReportAttempts      int             `json:"report_attempts"`
+	MeasurementFallback bool            `json:"measurement_fallback"`
+	ToolCalls           int             `json:"tool_calls"`
+	Misses              int             `json:"misses"`
+	Turns               int             `json:"turns"`
+	Tokens              int             `json:"tokens"`
+	Estimated           bool            `json:"estimated_tokens"`
+	Correction          bool            `json:"correction"`
+	Rejection           string          `json:"rejection,omitempty"`
+	Summary             string          `json:"summary,omitempty"`
+	Report              string          `json:"report,omitempty"`
+	Findings            []string        `json:"findings,omitempty"`
 }
 
 // Read the same low-cardinality signals as Ego, with no network exporter,
@@ -174,6 +176,10 @@ func (c collector) ExportSpans(_ context.Context, spans []sdktrace.ReadOnlySpan)
 				c.score.ReportRetry = a.Value.AsBool()
 			case "alert_agent.tool_calls":
 				c.score.ToolCalls = int(a.Value.AsInt64())
+			case "alert_agent.report_attempts":
+				c.score.ReportAttempts = int(a.Value.AsInt64())
+			case "alert_agent.measurement_fallback":
+				c.score.MeasurementFallback = a.Value.AsBool()
 			case "alert_agent.correction_requested":
 				c.score.Correction = a.Value.AsBool()
 			case "alert_agent.rejection_reason":

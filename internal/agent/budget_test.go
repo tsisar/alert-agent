@@ -49,6 +49,7 @@ func TestCumulativeTokensAndFinalValidation(t *testing.T) {
 		second.PromptTokens, second.CompletionTokens = 80, 30
 		limits := config.DefaultInvestigation()
 		limits.MaxTokens = 200
+		limits.MaxReportAttempts = 1
 		p := &mockProvider{responses: []*llm.ChatResponse{first, second, tc.draft}}
 		ex := &imageTestExecutor{run: func(_ int, _ string, _ json.RawMessage) (*llm.ToolResult, error) {
 			return &llm.ToolResult{Content: "12"}, nil
@@ -56,6 +57,28 @@ func TestCumulativeTokensAndFinalValidation(t *testing.T) {
 		res, err := New(p, ex, testLLMConfig(), testPrompts()).WithLimits(limits).Run(context.Background(), testPayload(), testScenario())
 		if !errors.Is(err, tc.want) || (res != nil) != (err == nil) || ex.calls != 1 || p.calls != 3 || len(p.requests[2].Tools) != 0 {
 			t.Fatalf("calls=%d model=%d err=%v want=%v", ex.calls, p.calls, err, tc.want)
+		}
+	}
+}
+
+func TestReportCorrectionsAfterCollectionBudget(t *testing.T) {
+	limits := config.DefaultInvestigation()
+	first := requestTool()
+	first.PromptTokens, first.CompletionTokens = 80, 10
+	limits.MaxTokens = 100
+	second := answer("invalid")
+	second.PromptTokens, second.CompletionTokens = 80, 10
+	p := &mockProvider{responses: []*llm.ChatResponse{first, second, answer("invalid"), answer("invalid"), answer("invalid"), answer(rootDraft)}}
+	ex := &imageTestExecutor{run: func(_ int, _ string, _ json.RawMessage) (*llm.ToolResult, error) {
+		return &llm.ToolResult{Content: "12"}, nil
+	}}
+	result, err := New(p, ex, testLLMConfig(), testPrompts()).WithLimits(limits).Run(t.Context(), testPayload(), testScenario())
+	if err != nil || result == nil || ex.calls != 1 || p.calls != 6 {
+		t.Fatalf("calls=%d model=%d err=%v", ex.calls, p.calls, err)
+	}
+	for _, req := range p.requests[2:] {
+		if len(req.Tools) != 0 || req.RequireTool {
+			t.Fatal("collection restarted during correction")
 		}
 	}
 }

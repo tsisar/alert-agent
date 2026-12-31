@@ -62,7 +62,10 @@ an external evaluator, apply changes from Ego or persist a second session store.
 Use the root spans with `alert_agent.stage=investigation` as the denominator.
 Group by `alert_agent.scenario` and service version. Compare the share with
 `alert_agent.correction_requested=true` and the share of those that have
-`alert_agent.correction_success=true`. Inspect `alert_agent.rejection_reason`
+`alert_agent.correction_success=true`. `alert_agent.report_attempts` counts submitted drafts after evidence collection.
+`alert_agent.measurement_fallback=true` means Go extracted verified readings
+after the last rejected draft. This does not count as a successful correction.
+Inspect `alert_agent.rejection_reason`
 for `invalid_report`, `evidence_mismatch` and `unverified_number`.
 `alert_agent.findings` counts accepted observations and calculations.
 `alert_agent.skipped_calls` includes deferred submissions and over-budget calls.

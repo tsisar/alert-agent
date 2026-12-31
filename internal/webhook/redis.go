@@ -76,10 +76,10 @@ func (d *RedisDedup) Clear(key string) {
 
 // redisJob is the serializable representation of a job for the Redis stream.
 type redisJob struct {
-	Owner        string                `json:"owner,omitempty"`
-	Payload      *model.WebhookPayload `json:"payload"`
-	ScenarioName string                `json:"scenario_name"`
-	Prompt       string                `json:"prompt,omitempty"`
+	Owner        string          `json:"owner,omitempty"`
+	Payload      json.RawMessage `json:"payload"`
+	ScenarioName string          `json:"scenario_name"`
+	Prompt       string          `json:"prompt,omitempty"`
 }
 
 // RedisQueue implements JobQueue using a Redis Stream with consumer groups
@@ -125,9 +125,14 @@ func ensureGroup(ctx context.Context, client *redis.Client) error {
 }
 
 func (q *RedisQueue) Enqueue(j job) {
+	payload, err := j.webhookJSON()
+	if err != nil {
+		log.Errorf("[stream] marshal webhook: %v", err)
+		return
+	}
 	rj := redisJob{
 		Owner:        j.owner,
-		Payload:      j.payload,
+		Payload:      payload,
 		ScenarioName: j.scenario.Name,
 		Prompt:       j.prompt,
 	}
@@ -259,13 +264,14 @@ func (q *RedisQueue) processMessage(ctx context.Context, h *Handler, scenarios s
 		q.ack(ctx, msg.ID)
 		return
 	}
-	if rj.Payload == nil {
+	var payload *model.WebhookPayload
+	if err := json.Unmarshal(rj.Payload, &payload); err != nil || payload == nil {
 		log.Errorf("[stream] invalid payload: id=%s", msg.ID)
 		q.ack(ctx, msg.ID)
 		return
 	}
 
-	j := job{payload: rj.Payload, scenario: scenarios.FindByName(rj.ScenarioName), prompt: rj.Prompt, owner: rj.Owner}
+	j := job{raw: rj.Payload, payload: payload, scenario: scenarios.FindByName(rj.ScenarioName), prompt: rj.Prompt, owner: rj.Owner}
 	if j.scenario == nil {
 		h.shortenCooldown(j)
 		log.Errorf("[stream] unknown scenario %q: id=%s", rj.ScenarioName, msg.ID)
@@ -274,11 +280,11 @@ func (q *RedisQueue) processMessage(ctx context.Context, h *Handler, scenarios s
 	}
 
 	log.Infof("[stream] processing job: id=%s groupKey=%s scenario=%s delivery=%d",
-		msg.ID, rj.Payload.GroupKey, rj.ScenarioName, deliveries)
+		msg.ID, payload.GroupKey, rj.ScenarioName, deliveries)
 
 	var err error
 	if rj.Prompt != "" {
-		err = h.notifyStatus(rj.Payload, j.scenario, rj.Prompt)
+		err = h.notifyStatus(payload, j.scenario, rj.Prompt)
 	} else {
 		err = h.investigate(j)
 	}
@@ -288,17 +294,17 @@ func (q *RedisQueue) processMessage(ctx context.Context, h *Handler, scenarios s
 		return
 	}
 
-	log.Errorf("[stream] job failed: id=%s groupKey=%s err=%v", msg.ID, rj.Payload.GroupKey, err)
+	log.Errorf("[stream] job failed: id=%s groupKey=%s err=%v", msg.ID, payload.GroupKey, err)
 
 	if deliveries >= maxDeliveries {
-		log.Errorf("[stream] max retries exhausted, moving to DLQ: id=%s groupKey=%s", msg.ID, rj.Payload.GroupKey)
-		if err := q.moveToDLQ(ctx, msg, rj.Payload.GroupKey); err != nil {
-			log.Errorf("[stream] failed to move message to DLQ: id=%s groupKey=%s err=%v", msg.ID, rj.Payload.GroupKey, err)
+		log.Errorf("[stream] max retries exhausted, moving to DLQ: id=%s groupKey=%s", msg.ID, payload.GroupKey)
+		if err := q.moveToDLQ(ctx, msg, payload.GroupKey); err != nil {
+			log.Errorf("[stream] failed to move message to DLQ: id=%s groupKey=%s err=%v", msg.ID, payload.GroupKey, err)
 			return
 		}
 		q.ack(ctx, msg.ID)
 		h.shortenCooldown(j)
-		h.notifyFailure(rj.Payload, j.scenario)
+		h.notifyFailure(payload, j.scenario)
 	}
 	// Otherwise leave in PEL for XAUTOCLAIM to retry later.
 }

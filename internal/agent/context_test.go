@@ -146,6 +146,7 @@ func TestContextLimitIncludesLatestAndFirstTurn(t *testing.T) {
 
 func TestEvidenceReadBudgetAndVisibility(t *testing.T) {
 	limits := config.DefaultInvestigation()
+	limits.MaxReportAttempts = 1
 	limits.MaxToolResultBytes = 2048
 	const args = `{"source":"s1","contains":"/200/value"}`
 	const draft = `{"findings":[{"id":"a","value_ref":"s1#/200/value","subject_ref":"s1#/200/name"}]}`

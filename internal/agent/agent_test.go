@@ -448,6 +448,7 @@ func TestRun_RawJSONReportFails(t *testing.T) {
 	executor := &mockExecutor{tools: testTools}
 
 	ag := New(provider, executor, testLLMConfig(), testPrompts())
+	ag.limits.MaxReportAttempts = 2
 	_, err := ag.Run(context.Background(), testPayload(), testScenario())
 	if !errors.Is(err, ErrInvalidReport) {
 		t.Fatalf("err = %v, want ErrInvalidReport", err)

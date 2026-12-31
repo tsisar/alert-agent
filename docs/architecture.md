@@ -91,8 +91,8 @@ Grafana Alertmanager
    - Compacts older results and validates references against the original observations.
    - The scenario allowlist limits which tools can run. The same agent may make one
      additional check for missing or conflicting evidence.
-   - Go renders both the report and summary from validated references. An expired
-     investigation or rejected report produces a short notice.
+   - Go renders both the report and summary from validated references. A timeout
+     or exhausted report attempts trigger delivery of the original Grafana alert and its JSON.
 6. **Notifiers** deliver the summary message, the full report as a `.md` document, and
    any screenshots to the channels resolved from the scenario (with a default fallback;
    `"-"` disables a channel, `""` falls back to the configured default).

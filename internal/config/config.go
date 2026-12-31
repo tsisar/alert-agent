@@ -15,6 +15,7 @@ type TracingConfig struct {
 }
 
 type InvestigationConfig struct {
+	MaxReportAttempts  int           `mapstructure:"max_report_attempts"`
 	MaxSampleAge       time.Duration `mapstructure:"max_sample_age"`
 	ReviewEnabled      bool          `mapstructure:"review_enabled"`
 	MaxTokens          int           `mapstructure:"max_tokens"`
@@ -25,7 +26,7 @@ type InvestigationConfig struct {
 }
 
 func DefaultInvestigation() InvestigationConfig {
-	return InvestigationConfig{MaxSampleAge: 5 * time.Minute, ReviewEnabled: true, MaxTokens: 150000, MaxToolCalls: 40, MaxToolResultBytes: 12 << 10, MaxUnchangedCalls: 2, ToolTimeout: 30 * time.Second}
+	return InvestigationConfig{MaxReportAttempts: 5, MaxSampleAge: 5 * time.Minute, ReviewEnabled: true, MaxTokens: 150000, MaxToolCalls: 40, MaxToolResultBytes: 12 << 10, MaxUnchangedCalls: 2, ToolTimeout: 30 * time.Second}
 }
 
 type Config struct {
@@ -86,6 +87,7 @@ func Load(path string) (Config, error) {
 	v := viper.New()
 
 	limits := DefaultInvestigation()
+	v.SetDefault("investigation.max_report_attempts", limits.MaxReportAttempts)
 	v.SetDefault("investigation.max_sample_age", limits.MaxSampleAge)
 	v.SetDefault("investigation.review_enabled", limits.ReviewEnabled)
 	v.SetDefault("investigation.max_tokens", limits.MaxTokens)
@@ -157,6 +159,9 @@ func Load(path string) (Config, error) {
 	}
 
 	l := cfg.Investigation
+	if l.MaxReportAttempts < 1 {
+		return Config{}, errors.New("investigation.max_report_attempts must be positive")
+	}
 	if l.MaxToolResultBytes < 2048 || l.MaxToolResultBytes > 8<<20 {
 		return Config{}, errors.New("investigation.max_tool_result_bytes must be between 2048 and 8388608")
 	}

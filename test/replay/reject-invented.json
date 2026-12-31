@@ -65,6 +65,18 @@
     {
       "FinishReason": "stop",
       "Content": "Stock is 97"
+    },
+    {
+      "FinishReason": "stop",
+      "Content": "Unverified stock 97"
+    },
+    {
+      "FinishReason": "stop",
+      "Content": "Unverified stock 97"
+    },
+    {
+      "FinishReason": "stop",
+      "Content": "Unverified stock 97"
     }
   ],
   "expect": {

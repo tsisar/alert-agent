@@ -29,15 +29,22 @@ dispatch by scenario name, service, metric or data source.
    Accept its arguments as a standalone call or the same JSON as the entire
    content of a complete `stop`. Both paths use the same local checks. No
    provider-specific schema option or extra MCP server is required. A rejected
-   answer before usable evidence gets one correction. A rejected draft
-   after gathering evidence gets one independent correction. Both share
-   the original budgets. After 20 turns the final
-   request has no tools. A truncated response cannot authorize publication.
+   answer before usable evidence gets one correction. After gathering
+   evidence, the agent can submit up to
+   `investigation.max_report_attempts` drafts (default 5 including the first).
+   Validation stops at the first success. Each retry reuses the existing
+   evidence and receives the validation reason without the rejected text.
+   Tool calls and the optional review have separate counters. The original
+   deadline applies to every attempt. After 20 turns the agent can only
+   submit reports without tools. A truncated response cannot authorize
+   publication.
 5. After the first valid report, the agent may perform one targeted check.
-   Go renders the document and summary from validated findings. A failure
-   before validation withholds the document and produces a short notice.
-   The screenshot-only path uses a fixed caption. A timeout notice can
-   include completed captures if the scenario enables image delivery.
+   Go renders the document and summary from validated findings. If the report cannot
+   be validated, the configured Slack and Telegram destinations receive
+   the original alert plus `grafana-alert.json`. This also applies to a timeout
+   or missing evidence. An independent observation from a complete, scoped
+   series may accompany the alert. The screenshot-only path uses a fixed
+   caption. A timeout can include completed captures when enabled.
 
 ## PromQL scope
 
@@ -155,7 +162,7 @@ starts with fresh counters and a fresh history of tool results.
   all investigation requests. It includes replayed messages. Missing usage
   is estimated separately for each component at three JSON bytes per token.
   Once the threshold is reached, no further MCP tools run. The request that
-  crosses the limit and one final request can exceed it. Set `llm.max_tokens`
+  crosses the limit and the remaining report attempts can exceed it. Set `llm.max_tokens`
   separately to limit individual responses.
 - Each MCP call has a 30-second deadline including contention for its MCP client.
   The agent reserves 10% of the initial remaining scenario time, capped at
@@ -173,9 +180,9 @@ starts with fresh counters and a fresh history of tool results.
   budgets, independently of the report correction. A second truncation or
   truncation on the final request stops the investigation.
 
-With usable evidence, reaching a budget triggers one tool-free request for a
-complete report. It must pass the usual evidence checks. Without observations
-or screenshots, the handler sends a short notice and skips the final request.
+With usable evidence, reaching a collection budget disables tools for the
+remaining report attempts. The same evidence checks apply throughout. Without observations
+or screenshots, the handler forwards the original alert and skips the final request.
 
 ## Report contract
 

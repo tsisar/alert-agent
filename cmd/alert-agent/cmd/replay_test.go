@@ -85,8 +85,11 @@ func TestReplayMatrix(t *testing.T) {
 		args = append(args, "--system", path)
 	}
 	results, err := run(args...)
-	if err == nil || len(results) != 5 || requests.Load() != 9 {
+	if err == nil || len(results) != 5 || requests.Load() != 12 {
 		t.Fatalf("runs=%+v requests=%d error=%v", results, requests.Load(), err)
+	}
+	if got := results[4].Scores[0].ReportAttempts; got != 5 {
+		t.Fatalf("candidate attempts = %d", got)
 	}
 	for i, result := range results {
 		if (i == 4 && result.Failed != 1) || (i != 4 && result.Passed != 1) || result.Scores[0].Report != "" {

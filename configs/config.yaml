@@ -13,6 +13,7 @@ database:
   dsn: "./alert-agent.db"
 
 investigation:
+  max_report_attempts: 5     # Includes the first report draft
   review_enabled: true
   max_sample_age: 5m
   max_tokens: 150000

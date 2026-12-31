@@ -81,7 +81,7 @@ Run(ctx, payload, scenario)
 │              ├── Collect images from result
 │              └── Append a bounded result with original references
 │
-└── 5. Budget reached with evidence ──► one final request without tools
+└── 5. Budget reached with evidence ──► finish with collected evidence only
        └── Validate the report using the same rules
 ```
 
@@ -93,9 +93,10 @@ conflicts, chat gets a warning and the report identifies the discrepancy.
 [Measurement time](docs/agent-loop.md#measurement-time) determines which
 samples can appear in chat. Historical values remain available in the report.
 The same agent can [check one alternative or evidence gap](docs/agent-loop.md#planning-and-stopping)
-before publishing. See [diagnosis rules](docs/agent-loop.md#diagnosis). If validation fails
-after correction, the handler sends a short
-notice and withholds the draft. [Investigation limits](docs/agent-loop.md#investigation-limits)
+before publishing. See [diagnosis rules](docs/agent-loop.md#diagnosis). The agent makes up to five report attempts
+including the initial draft. Configure `investigation.max_report_attempts` or
+`INVESTIGATION_MAX_REPORT_ATTEMPTS` to change this limit. If all attempts fail,
+the configured channels receive the original Grafana alert and its JSON. [Investigation limits](docs/agent-loop.md#investigation-limits)
 bound MCP attempts and repeated calls. The cumulative token limit is soft.
 
 ### Webhook Handler Decision Tree
@@ -318,11 +319,16 @@ dropped.
 
 ## Notification flow
 
-Each completed investigation produces three messages per channel:
+A validated report produces the following notifications per channel.
 
 1. **Summary** — alert name and selected observations (up to 280 characters), e.g. `HighCPU — service=api · cpu_percent=12`
 2. **Full report** — Markdown document attached as a file.
 3. **Screenshots** — Panel images as photos (if `send_images` is enabled).
+
+When no report passes validation, the handler sends the Grafana text and
+`grafana-alert.json` with the original values, labels and annotations. Mixed
+groups include only newly accepted firing alerts. A separately verified
+measurement, when available, is clearly distinguished from the alert values.
 
 Resolved and paused alerts produce only a single short message.
 
@@ -350,6 +356,7 @@ database:
   dsn: "alert-agent.db"
 
 investigation:
+  max_report_attempts: 5
   review_enabled: true
   max_sample_age: 5m
   max_tokens: 150000
